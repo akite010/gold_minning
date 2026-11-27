@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XSTK Lô Tô Lab · Mô Phỏng Đánh Lô 23 Ăn 80</title>
+  <link rel="icon" type="image/x-icon" href="/static/app_icon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="/static/app_icon.png" alt="XSTK Lô Tô Lab" class="brand-logo-img" />
+        <div>
+          <div class="brand-title">XSTK Lô Tô Lab</div>
+          <div class="brand-sub">Luật 23 ăn 80 · 27 giải XSMB · Dữ liệu 500 ngày thật</div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="mode-switch" role="group" aria-label="Chế độ chơi">
+          <button id="btn-mode-live" class="mode-btn active" data-mode="live">
+            📡 Chơi Ngày Thật
+          </button>
+          <button id="btn-mode-replay" class="mode-btn" data-mode="replay">
+            ⏱ Chơi Thử Lịch Sử
+          </button>
+        </div>
+
+        <div class="player-bar">
+          <select id="player-select" title="Chọn người chơi"></select>
+          <button id="btn-new-player" class="btn btn-ghost btn-sm" title="Tạo người chơi mới">+ Thêm</button>
+          <button id="btn-delete-player" class="btn btn-danger-ghost btn-sm" title="Xóa người chơi đang chọn">🗑 Xóa</button>
+        </div>
+
+        <button id="btn-sync" class="btn btn-outline btn-sm" title="Tải kết quả XSMB mới nhất">
+          ↻ Cập nhật KQXS
+        </button>
+        <button id="btn-shutdown" class="btn btn-ghost btn-sm hidden" title="Tắt hẳn server chạy ngầm">
+          ⏻ Tắt App
+        </button>
+      </div>
+    </header>
+
+    <!-- Status Strip -->
+    <div class="status-strip">
+      <div class="status-item">
+        <span class="dot dot-ok"></span>
+        <span id="meta-range">Đang tải dữ liệu...</span>
+      </div>
+      <div class="status-item mono">
+        <span>Luật chơi:</span>
+        <strong>1 điểm = 23k → Trúng 1 nháy ăn 80k</strong>
+        <span class="sep">|</span>
+        <span>Xác suất 1 số về:</span>
+        <strong class="text-cyan">23,77%</strong>
+      </div>
+    </div>
+
+    <!-- Main Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="play">🎯 Chơi &amp; Gợi Ý Số</button>
+      <button class="tab-btn" data-tab="strategy">🧠 Gợi Ý Chiến Thuật</button>
+      <button class="tab-btn" data-tab="finance">💰 Sổ Tài Chính &amp; Xếp Hạng</button>
+      <button class="tab-btn" data-tab="arena">📈 Kiểm Chứng Cách Chơi (500 Ngày)</button>
+    </nav>
+
+    <!-- Toast notification -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- ===================== TAB 1: PLAY & RECOMMEND ===================== -->
+    <section id="tab-play" class="tab-panel active">
+      <!-- Financial Quick KPI Bar -->
+      <div class="kpi-row">
+        <div class="kpi-card">
+          <div class="kpi-label">Tiền hiện có</div>
+          <div id="play-balance" class="kpi-value mono">—</div>
+          <div id="play-pending-note" class="kpi-sub">Vốn ban đầu: —</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tổng Lãi / Lỗ</div>
+          <div id="play-pnl" class="kpi-value mono">—</div>
+          <div id="play-roi" class="kpi-sub">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label" id="play-date-label">Ngày đang chơi</div>
+          <div id="play-target-date" class="kpi-value mono">—</div>
+          <div id="play-progress" class="kpi-sub">—</div>
+        </div>
+        <div class="kpi-card kpi-actions">
+          <div class="kpi-label">Tùy chọn nhanh</div>
+          <div class="action-group">
+            <button id="btn-new-replay" class="btn btn-primary btn-sm">Chơi lại từ đầu</button>
+            <button id="btn-reset-live" class="btn btn-ghost btn-sm hidden">Reset ví Live</button>
+          </div>
+          <div id="play-session-status" class="kpi-sub">Chỉ dùng dữ liệu quá khứ</div>
+        </div>
+      </div>
+
+      <!-- Result Banner (shown after revealing a replay day) -->
+      <div id="reveal-banner" class="reveal-banner hidden"></div>
+
+      <div class="play-grid">
+        <!-- Left Column: Smart Top-N Recommender + 27-Prize Board -->
+        <div class="play-left">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Gợi Ý Số Theo Lịch Sử Quay Thưởng</h2>
+                <p class="muted">Nhập số lượng số bạn muốn đánh, máy sẽ sắp xếp các số theo cách lọc bạn chọn và đưa sẵn vào phiếu cược. Mỗi số đều có cùng xác suất về 23,77%/ngày; cách lọc chỉ giúp chọn nhanh, không làm tăng tỷ lệ trúng.</p>
+              </div>
+            </div>
+
+            <!-- Recommender Controls -->
+            <div class="rec-controls">
+              <div class="rec-field">
+                <label for="rec-count">Số lượng số muốn chọn (1 – 50)</label>
+                <div class="rec-count-row">
+                  <input type="number" id="rec-count" value="5" min="1" max="50" class="mono" />
+                  <div class="quick-pts">
+                    <button class="mini-btn" data-rec-count="1">1 số</button>
+                    <button class="mini-btn" data-rec-count="3">3 số</button>
+                    <button class="mini-btn active" data-rec-count="5">5 số</button>
+                    <button class="mini-btn" data-rec-count="10">10 số</button>
+                    <button class="mini-btn" data-rec-count="15">15 số</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="rec-field">
+                <label for="rec-method">Cách máy lọc số</label>
+                <select id="rec-method">
+                  <option value="composite">🏆 Điểm tổng hợp cao nhất (500 ngày + 30 ngày gần đây)</option>
+                  <option value="hot">🔥 Về nhiều nhất trong lịch sử</option>
+                  <option value="lo_gan">⏳ Lâu chưa về nhất (Lô gan)</option>
+                  <option value="lo_roi">🔁 Vừa về hôm qua (Lô rơi)</option>
+                  <option value="random">🎲 Máy bốc ngẫu nhiên</option>
+                </select>
+              </div>
+
+              <button id="btn-get-rec" class="btn btn-primary">✨ Lấy Gợi Ý</button>
+            </div>
+
+            <!-- Recommended Numbers Grid -->
+            <div class="rec-header-bar">
+              <span id="rec-summary" class="muted">Đang tính gợi ý...</span>
+              <div class="manual-add">
+                <input type="text" id="manual-num-input" placeholder="Tự thêm số (VD: 23, 68)" />
+                <button id="btn-add-manual" class="btn btn-ghost btn-sm">+ Thêm</button>
+              </div>
+            </div>
+
+            <div id="rec-grid" class="rec-grid"></div>
+          </div>
+
+          <!-- Latest Draw 27 Prizes Board -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 id="latest-draw-title">Bảng Kết Quả 27 Giải Gần Nhất</h2>
+                <p class="muted">2 số cuối của 27 giải XSKT Miền Bắc (số bạn đánh trúng sẽ sáng màu xanh lá)</p>
+              </div>
+              <span class="badge">27 giải</span>
+            </div>
+            <div id="prize-board" class="prize-board"></div>
+          </div>
+        </div>
+
+        <!-- Right Column: Bet Slip & Plain-Vietnamese Odds Preview -->
+        <div class="play-right">
+          <div class="card sticky-card">
+            <div class="card-header">
+              <div>
+                <h2>Phiếu Cược Hôm Nay</h2>
+                <p class="muted">1 điểm = 23k · Trúng 1 nháy ăn 80k</p>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <span id="slip-count-badge" class="badge badge-cyan">0 số</span>
+                <button id="btn-clear-slip" class="mini-btn" title="Xóa hết phiếu">Xóa hết</button>
+              </div>
+            </div>
+
+            <div class="bulk-points-row">
+              <span class="small-label">Đặt nhanh điểm cho mỗi số:</span>
+              <div class="quick-pts">
+                <button class="mini-btn" data-default-pts="5">5đ</button>
+                <button class="mini-btn active" data-default-pts="10">10đ</button>
+                <button class="mini-btn" data-default-pts="20">20đ</button>
+                <button class="mini-btn" data-default-pts="50">50đ</button>
+                <button class="mini-btn" data-default-pts="100">100đ</button>
+              </div>
+            </div>
+
+            <div id="bet-slip-list" class="slip-list">
+              <div class="empty-state">Bấm "✨ Lấy Gợi Ý" bên trái hoặc tự nhập số để lên phiếu cược.</div>
+            </div>
+
+            <!-- Plain Vietnamese Money & Odds Summary -->
+            <div class="quant-box">
+              <div class="quant-box-title">💡 Dự Tính Tiền &amp; Cơ Hội Thắng Hôm Nay</div>
+              <div class="quant-grid">
+                <div>
+                  <span class="q-label">Tổng tiền bỏ ra</span>
+                  <strong id="q-stake" class="q-val mono">0k</strong>
+                </div>
+                <div>
+                  <span class="q-label">Cơ hội có số trúng</span>
+                  <strong id="q-hit-prob" class="q-val mono text-cyan">0%</strong>
+                </div>
+                <div>
+                  <span class="q-label">Cơ hội hôm nay có LÃI</span>
+                  <strong id="q-profit-prob" class="q-val mono text-emerald">0%</strong>
+                </div>
+                <div>
+                  <span class="q-label">Cần trúng để hòa / lãi</span>
+                  <strong id="q-breakeven" class="q-val mono">0 nháy</strong>
+                </div>
+              </div>
+              <div class="ev-note">
+                Trung bình lâu dài theo luật 23 ăn 80: <strong id="q-ev" class="mono text-danger">0k</strong> (-6,09% trên tổng cược).
+              </div>
+            </div>
+
+            <div class="slip-actions">
+              <button id="btn-submit-bet" class="btn btn-primary btn-lg" disabled>
+                🚀 Đặt Cược &amp; Quay Kết Quả
+              </button>
+              <button id="btn-skip-day" class="btn btn-ghost">
+                ⏭ Bỏ qua ngày này (không đánh)
+              </button>
+            </div>
+
+            <!-- Pending Live Bets (shown only in Live Mode) -->
+            <div id="pending-live-section" class="pending-box hidden">
+              <div class="quant-box-title">⏳ Vé Đang Chờ Kết Quả Mở Thưởng</div>
+              <div id="pending-live-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 2: STRATEGY ADVISOR ===================== -->
+    <section id="tab-strategy" class="tab-panel">
+      <!-- Part 1: Daily X-Point Budget Optimizer -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>1. Kế Hoạch Giới Hạn X Điểm Mỗi Ngày — Chia Điểm Giữa Các Số Thế Nào?</h2>
+            <p class="muted">Nhập giới hạn số điểm tối đa bạn muốn đánh trong 1 ngày. Máy sẽ tính toán học chính xác cách <strong>chia điểm giữa các số Chủ lực &amp; số Lót</strong> để tối ưu tỷ lệ có lãi và giảm nguy cơ mất trắng.</p>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Giới hạn điểm / ngày (X điểm)
+            <input type="number" id="dp-points" value="30" min="1" max="5000" class="mono" />
+          </label>
+          <label>Cách chọn nguồn số hôm nay
+            <select id="dp-method">
+              <option value="composite">🏆 Điểm tổng hợp cao nhất</option>
+              <option value="hot">🔥 Về nhiều nhất</option>
+              <option value="lo_gan">⏳ Lâu chưa về nhất (Lô gan)</option>
+              <option value="lo_roi">🔁 Vừa về hôm qua (Lô rơi)</option>
+            </select>
+          </label>
+          <button id="btn-run-daily-plan" class="btn btn-primary">✨ Tính Cách Chia Điểm</button>
+        </div>
+
+        <div class="quick-pts" style="margin-bottom:10px;">
+          <span class="small-label" style="margin-right:6px;">Chọn nhanh hạn mức ngày:</span>
+          <button class="mini-btn" data-dp-pts="10">10đ (230k)</button>
+          <button class="mini-btn" data-dp-pts="20">20đ (460k)</button>
+          <button class="mini-btn active" data-dp-pts="30">30đ (690k)</button>
+          <button class="mini-btn" data-dp-pts="50">50đ (1.150k)</button>
+          <button class="mini-btn" data-dp-pts="100">100đ (2.300k)</button>
+        </div>
+
+        <div id="dp-headline" class="feasibility-banner good hidden" style="margin-bottom:0;"></div>
+      </div>
+
+      <div id="daily-plan-cards" class="strategy-grid"></div>
+
+      <!-- Part 2: Goal + Timeframe Strategy Advisor -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>2. Kế Hoạch Theo Mục Tiêu Số Tiền &amp; Thời Gian</h2>
+            <p class="muted">Tính trọn gói theo tổng vốn, số tiền muốn đạt tới trong bao nhiêu ngày và ngưỡng cắt lỗ tối đa.</p>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Vốn dùng để tính (k)
+            <input type="number" id="adv-balance" value="10000" step="500" min="500" />
+          </label>
+          <label>Mục tiêu muốn đạt (k)
+            <input type="number" id="adv-target" value="15000" step="500" min="1000" />
+          </label>
+          <label>Thời gian mục tiêu (ngày)
+            <input type="number" id="adv-days" value="30" min="1" max="365" />
+          </label>
+          <label>Chấp nhận lỗ tối đa (%)
+            <input type="number" id="adv-sl" value="30" min="10" max="80" step="5" />
+          </label>
+          <label>Phong cách chơi
+            <select id="adv-risk">
+              <option value="safe">🛡 An toàn (giữ vốn, đánh nhỏ)</option>
+              <option value="balanced" selected>⚖️ Cân bằng (dễ có lãi nhất)</option>
+              <option value="aggressive">🔥 Đánh nhanh chạm mục tiêu</option>
+            </select>
+          </label>
+          <button id="btn-run-advisor" class="btn btn-primary">✨ Tạo Gợi Ý Chiến Thuật</button>
+        </div>
+
+        <div class="quick-pts" style="margin-bottom:4px;">
+          <span class="small-label" style="margin-right:6px;">Chọn nhanh thời gian:</span>
+          <button class="mini-btn" data-adv-days="7">7 ngày (1 tuần)</button>
+          <button class="mini-btn" data-adv-days="14">14 ngày (2 tuần)</button>
+          <button class="mini-btn active" data-adv-days="30">30 ngày (1 tháng)</button>
+          <button class="mini-btn" data-adv-days="60">60 ngày (2 tháng)</button>
+          <button class="mini-btn" data-adv-days="90">90 ngày (3 tháng)</button>
+        </div>
+      </div>
+
+      <!-- Horizon Feasibility Banner -->
+      <div id="adv-feasibility" class="feasibility-banner hidden"></div>
+
+      <!-- 4 Concrete Strategy Cards -->
+      <div id="strategy-cards" class="strategy-grid"></div>
+
+      <!-- Sweet Spot Chart (1..15 numbers) -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Bí Mật Luật 23 Ăn 80: Tại Sao Đánh Đúng 3 Số Có Tỷ Lệ Ngày LÃI Cao Nhất (56,06%)?</h2>
+            <p class="muted">Đánh 3 số tốn 69k/điểm — chỉ cần 1 nháy ăn 80k là ĐÃ CÓ LÃI. Lên 4 số (tốn 92k) buộc phải trúng 2 nháy mới hòa/lãi nên tỷ lệ ngày lãi tụt mạnh xuống còn ~29,3%!</p>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="chart-sweetspot"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 3: FINANCE & LEADERBOARD ===================== -->
+    <section id="tab-finance" class="tab-panel">
+      <div class="kpi-row kpi-row-6">
+        <div class="kpi-card">
+          <div class="kpi-label">Tiền hiện có</div>
+          <div id="fin-balance" class="kpi-value mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Lãi / Lỗ thực tế</div>
+          <div id="fin-pnl" class="kpi-value mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tỷ lệ Lãi / Lỗ</div>
+          <div id="fin-roi" class="kpi-value mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Ngày có lãi</div>
+          <div id="fin-winrate" class="kpi-value mono">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tụt vốn sâu nhất</div>
+          <div id="fin-dd" class="kpi-value mono text-amber">—</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Tổng tiền đã cược</div>
+          <div id="fin-staked" class="kpi-value mono">—</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Biểu Đồ Tiền Của Bạn Theo Từng Ngày</h2>
+              <p class="muted">Đường xanh là tiền thực tế của bạn · Đường đỏ đứt nét là mức trung bình dự kiến theo luật 23 ăn 80</p>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="chart-equity"></canvas>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Bảng Xếp Hạng Người Chơi</h2>
+              <p class="muted">So sánh tình hình lời / lỗ giữa các người chơi trong máy</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Người chơi</th>
+                  <th class="num">Số ngày chơi</th>
+                  <th class="num">Tiền hiện có</th>
+                  <th class="num">Lãi / Lỗ</th>
+                  <th class="num">Tỷ lệ</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboard-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Lịch Sử Các Ngày Đã Chơi</h2>
+            <p class="muted">Theo dõi chi tiết từng ngày đánh số nào, trúng mấy nháy, lỗ hay lãi bao nhiêu</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Ngày</th>
+                <th>Cách chọn</th>
+                <th>Các số &amp; kết quả</th>
+                <th class="num">Tiền bỏ ra</th>
+                <th class="num">Tiền ăn được</th>
+                <th class="num">Lãi / Lỗ</th>
+                <th class="num">Tiền sau ván</th>
+              </tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 3: STRATEGY BACKTEST & SIMULATOR ===================== -->
+    <section id="tab-arena" class="tab-panel">
+      <!-- Part A: 500-Day Real History Replay Test -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>A. Cho Máy Chơi Thử Suốt 400 Ngày Lịch Sử Thật</h2>
+            <p class="muted">Kiểm chứng xem nếu đánh đều đặn mỗi ngày theo từng cách chọn số trong suốt 400 ngày XSMB vừa qua thì cách nào lời nhất / ít lỗ nhất.</p>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Số ngày làm nền ban đầu
+            <input type="number" id="bt-warmup" value="100" min="30" max="400" />
+          </label>
+          <label>Số lượng số đánh / ngày
+            <input type="number" id="bt-k" value="5" min="1" max="15" />
+          </label>
+          <label>Số điểm / 1 số
+            <input type="number" id="bt-pts" value="10" min="1" max="500" />
+          </label>
+          <label>Vốn ban đầu (k)
+            <input type="number" id="bt-capital" value="10000" step="500" min="500" />
+          </label>
+          <button id="btn-run-backtest" class="btn btn-primary">▶ Chạy Thử 400 Ngày</button>
+        </div>
+
+        <div class="chart-wrap chart-tall">
+          <canvas id="chart-backtest"></canvas>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Cách chọn số</th>
+                <th class="num">Tiền còn cuối kỳ</th>
+                <th class="num">Tổng Lãi / Lỗ</th>
+                <th class="num">Tỷ lệ Lãi / Lỗ</th>
+                <th class="num">Tỷ lệ ngày có lãi</th>
+                <th class="num">Tổng nháy trúng</th>
+                <th class="num">Tụt vốn sâu nhất</th>
+                <th class="num">Lợi thế thật?</th>
+              </tr>
+            </thead>
+            <tbody id="backtest-tbody"></tbody>
+          </table>
+        </div>
+        <div id="backtest-luck" class="ev-note"></div>
+      </div>
+
+      <!-- Part B: Money Management Simulator -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>B. Thử 2.000 Lần Cách Chia Tiền: Làm Sao Dễ Nhân Đôi Tài Khoản Nhất?</h2>
+            <p class="muted">Giả sử bạn có vốn ban đầu (VD: 10 triệu) và muốn đánh lên mục tiêu (VD: 20 triệu) trước khi hết tiền. Máy sẽ giả lập 2.000 lần chơi để so 4 kiểu vào tiền.</p>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Vốn ban đầu (k)
+            <input type="number" id="mc-w0" value="10000" step="500" min="500" />
+          </label>
+          <label>Mục tiêu muốn đạt (k)
+            <input type="number" id="mc-target" value="20000" step="500" min="1000" />
+          </label>
+          <label>Số ngày chơi tối đa
+            <input type="number" id="mc-days" value="120" min="10" max="365" />
+          </label>
+          <label>Số lần giả lập
+            <input type="number" id="mc-sims" value="2000" min="500" max="5000" step="500" />
+          </label>
+          <button id="btn-run-mc" class="btn btn-primary">⚡ Chạy Giả Lập</button>
+        </div>
+
+        <div class="two-col">
+          <div class="chart-wrap">
+            <canvas id="chart-mc"></canvas>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Kiểu chia tiền</th>
+                  <th class="num">Cơ hội chạm mục tiêu</th>
+                  <th class="num">Nguy cơ cháy túi</th>
+                  <th class="num">Cơ hội kết thúc có lãi</th>
+                </tr>
+              </thead>
+              <tbody id="mc-tbody"></tbody>
+            </table>
+            <div class="insight-box">
+              <strong>Mẹo thực tế từ toán học:</strong> Vì luật 23 ăn 80 lỗ nhẹ -6,1% mỗi ván, nếu bạn <em>rải quá nhiều số</em> hoặc <em>đánh nhỏ kéo dài quá lâu</em> thì gần như chắc chắn tiền sẽ mòn dần. Muốn tối đa cơ hội chạm mốc mục tiêu rồi nghỉ, <strong>đánh dồn tập trung ít ván</strong> luôn có tỷ lệ chạm đích cao nhất!
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Modal: Create Player -->
+  <div id="modal-player" class="modal hidden">
+    <div class="modal-card">
+      <h3>Thêm Người Chơi Mới</h3>
+      <p class="muted">Mỗi người chơi có ví tiền riêng, lịch sử riêng và được xếp hạng trên Bảng Xếp Hạng.</p>
+      <label class="field">Tên người chơi
+        <input type="text" id="input-player-name" placeholder="Ví dụ: Minh Quân" maxlength="32" />
+      </label>
+      <label class="field">Vốn ban đầu (k · VD: 10000 = 10 triệu)
+        <input type="number" id="input-player-balance" value="10000" step="500" min="500" />
+      </label>
+      <div class="modal-actions">
+        <button id="btn-cancel-player" class="btn btn-ghost">Hủy</button>
+        <button id="btn-confirm-player" class="btn btn-primary">Tạo người chơi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: New Replay Session -->
+  <div id="modal-replay" class="modal hidden">
+    <div class="modal-card">
+      <h3>Bắt Đầu Lượt Chơi Thử Lịch Sử Mới</h3>
+      <p class="muted">Chọn số ngày lịch sử dùng để máy phân tích trước, sau đó bạn sẽ chơi nối tiếp qua các ngày còn lại.</p>
+      <label class="field">Số ngày dữ liệu nền ban đầu (VD: 470 để chơi thử 30 ngày gần nhất)
+        <input type="number" id="input-replay-start" value="470" min="30" max="495" />
+      </label>
+      <label class="field">Vốn ban đầu (k · VD: 10000 = 10 triệu)
+        <input type="number" id="input-replay-balance" value="10000" step="500" min="500" />
+      </label>
+      <div class="modal-actions">
+        <button id="btn-cancel-replay" class="btn btn-ghost">Hủy</button>
+        <button id="btn-confirm-replay" class="btn btn-primary">Bắt đầu chơi mới</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
