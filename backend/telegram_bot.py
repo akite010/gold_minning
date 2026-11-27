@@ -86,6 +86,8 @@ class TelegramBotService:
         self.mode: str = "disabled"
         self.last_error: str | None = None
         self._pending_proposals: dict[tuple[int, str], dict[str, Any]] = {}
+        # Interactive step-by-step login/register wizard state per Telegram user ID
+        self._auth_flows: dict[int, dict[str, Any]] = {}
 
     @property
     def enabled(self) -> bool:
@@ -94,16 +96,40 @@ class TelegramBotService:
     def _is_allowed(self, user_id: int) -> bool:
         return (not self.allowed_ids) or (user_id in self.allowed_ids)
 
+    def _auth_menu_markup(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("🔑 Đăng Nhập", callback_data="auth:login"),
+                InlineKeyboardButton("🆕 Đăng Ký Mới", callback_data="auth:register"),
+            ]
+        ])
+
+    def _auth_cancel_markup(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        return InlineKeyboardMarkup([[InlineKeyboardButton("❌ Hủy", callback_data="auth:cancel")]])
+
+    def _register_capital_markup(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("500k", callback_data="auth:cap:500"),
+                InlineKeyboardButton("2.000k", callback_data="auth:cap:2000"),
+                InlineKeyboardButton("5.000k", callback_data="auth:cap:5000"),
+                InlineKeyboardButton("10.000k", callback_data="auth:cap:10000"),
+            ],
+            [InlineKeyboardButton("❌ Hủy", callback_data="auth:cancel")],
+        ])
+
     def _login_prompt_text(self) -> str:
         return (
-            "🔒 <b>VUI LÒNG ĐĂNG NHẬP ĐỂ DÙNG BOT</b>\n\n"
-            "• <b>Đăng nhập tài khoản đã có</b> (đồng bộ 100% số dư &amp; lịch sử từ Web App):\n"
-            "  <code>/login tên_tài_khoản mật_khẩu</code>\n"
-            "  <i>VD: </i><code>/login Ken 123456</code>\n\n"
-            "• <b>Đăng ký tài khoản mới:</b>\n"
-            "  <code>/register tên_tài_khoản mật_khẩu [vốn_k]</code>\n"
-            "  <i>VD: </i><code>/register Minh 123456 10000</code>\n\n"
-            "💡 <i>Nếu tài khoản cũ trên Web chưa có mật khẩu, hãy mở Web App bấm nút 🔑 Mật khẩu để đặt trước nhé!</i>"
+            "👋 Chào mừng bạn đến với <b>XSTK Lô Tô Lab</b> (Luật 23 ăn 80)!\n\n"
+            "🔒 Vui lòng <b>Đăng nhập</b> vào tài khoản đã có (đồng bộ 100% số dư &amp; lịch sử từ Web App) "
+            "hoặc <b>Đăng ký mới</b> bằng 2 nút bên dưới:\n\n"
+            "<i>Hoặc gõ nhanh:</i> <code>/login tên mật_khẩu</code> · <code>/register tên mật_khẩu [vốn_k]</code>"
         )
 
     def _main_menu_markup(self):
@@ -145,7 +171,7 @@ class TelegramBotService:
             return
         try:
             from telegram import BotCommand
-            from telegram.ext import Application, CallbackQueryHandler, CommandHandler
+            from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
             builder = Application.builder().token(self.token)
             if self.webhook_base:
@@ -168,6 +194,7 @@ class TelegramBotService:
             self.app.add_handler(CommandHandler("sync", self._cmd_sync))
             self.app.add_handler(CommandHandler("reset", self._cmd_reset))
             self.app.add_handler(CallbackQueryHandler(self._on_callback))
+            self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self._on_text_input))
 
             await self.app.initialize()
             await self.app.start()
@@ -296,7 +323,9 @@ class TelegramBotService:
         if not player:
             if update.effective_message:
                 await update.effective_message.reply_text(
-                    self._login_prompt_text(), parse_mode="HTML"
+                    self._login_prompt_text(),
+                    parse_mode="HTML",
+                    reply_markup=self._auth_menu_markup(),
                 )
             return None
         return player
@@ -416,6 +445,7 @@ class TelegramBotService:
         user = update.effective_user
         if user is None:
             return
+        self._auth_flows.pop(user.id, None)
         self.ctx.db.logout_telegram_session(user.id)
         for k in [k for k in self._pending_proposals if k[0] == user.id]:
             self._pending_proposals.pop(k, None)
@@ -423,7 +453,140 @@ class TelegramBotService:
         await update.effective_message.reply_text(
             "🚪 <b>Đã đăng xuất!</b>\n\n" + self._login_prompt_text(),
             parse_mode="HTML",
+            reply_markup=self._auth_menu_markup(),
         )
+
+    async def _on_text_input(self, update: Any, _context: Any) -> None:
+        """Handle interactive step-by-step Login / Register text replies."""
+        user = update.effective_user
+        msg = update.effective_message
+        if user is None or msg is None or not self._is_allowed(user.id):
+            return
+
+        flow = self._auth_flows.get(user.id)
+        if not flow:
+            # If user is not logged in and types random text, politely show Login/Register buttons
+            if not self.ctx.db.get_telegram_session_player(user.id):
+                await msg.reply_text(
+                    self._login_prompt_text(),
+                    parse_mode="HTML",
+                    reply_markup=self._auth_menu_markup(),
+                )
+            return
+
+        text = (msg.text or "").strip()
+        chat_id = update.effective_chat.id
+        action = flow.get("action")
+        step = flow.get("step")
+
+        if action == "login":
+            if step == "username":
+                if not text:
+                    await msg.reply_text("Tên tài khoản không được để trống. Nhập lại nhé:", reply_markup=self._auth_cancel_markup())
+                    return
+                flow["username"] = text
+                flow["step"] = "password"
+                await msg.reply_text(
+                    f"🔑 Nhập <b>mật khẩu</b> cho tài khoản <b>{text}</b>:\n"
+                    "<i>(Tin nhắn mật khẩu sẽ tự động được xóa ngay sau khi gửi)</i>",
+                    parse_mode="HTML",
+                    reply_markup=self._auth_cancel_markup(),
+                )
+                return
+            if step == "password":
+                await self._try_delete_sensitive_msg(update)
+                self._auth_flows.pop(user.id, None)
+                try:
+                    player = self.ctx.db.login_telegram_session(user.id, flow["username"], text)
+                    self.ctx.drive.backup_async()
+                    await self._send_dashboard(
+                        chat_id,
+                        player,
+                        prefix_banner=f"✅ <b>ĐĂNG NHẬP THÀNH CÔNG!</b> Chào mừng <b>{player['name']}</b>.",
+                    )
+                except Exception as exc:
+                    await self.app.bot.send_message(
+                        chat_id=chat_id,
+                        text=f"⚠️ {exc}",
+                        reply_markup=self._auth_menu_markup(),
+                    )
+                return
+
+        if action == "register":
+            if step == "username":
+                if len(text) < 1 or len(text) > 32:
+                    await msg.reply_text("Tên tài khoản phải từ 1–32 ký tự. Nhập lại nhé:", reply_markup=self._auth_cancel_markup())
+                    return
+                flow["username"] = text
+                flow["step"] = "password"
+                await msg.reply_text(
+                    f"🔑 Tạo <b>mật khẩu</b> cho tài khoản <b>{text}</b> (tối thiểu 3 ký tự):\n"
+                    "<i>(Tin nhắn mật khẩu sẽ tự động được xóa ngay sau khi gửi)</i>",
+                    parse_mode="HTML",
+                    reply_markup=self._auth_cancel_markup(),
+                )
+                return
+            if step == "password":
+                await self._try_delete_sensitive_msg(update)
+                if len(text) < 3:
+                    await self.app.bot.send_message(
+                        chat_id=chat_id,
+                        text="⚠️ Mật khẩu phải có ít nhất 3 ký tự. Hãy nhập lại mật khẩu:",
+                        reply_markup=self._auth_cancel_markup(),
+                    )
+                    return
+                flow["password"] = text
+                flow["step"] = "capital"
+                await self.app.bot.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        f"💰 Chọn <b>vốn ban đầu</b> cho tài khoản <b>{flow['username']}</b> "
+                        "(hoặc gõ số <code>k</code> bất kỳ, VD: <code>1500</code> = 1.500k):"
+                    ),
+                    parse_mode="HTML",
+                    reply_markup=self._register_capital_markup(),
+                )
+                return
+            if step == "capital":
+                digits = re.sub(r"[^\d]", "", text)
+                if not digits or int(digits) < 230:
+                    await msg.reply_text(
+                        "⚠️ Vốn ban đầu tối thiểu là <code>230</code> (230k). Chọn nút hoặc gõ số <code>k</code>:",
+                        parse_mode="HTML",
+                        reply_markup=self._register_capital_markup(),
+                    )
+                    return
+                await self._finish_register_flow(chat_id, user.id, int(digits) * 1000)
+
+    async def _finish_register_flow(self, chat_id: int, tg_id: int, initial_balance_vnd: int) -> None:
+        flow = self._auth_flows.pop(tg_id, None)
+        if not flow or "username" not in flow or "password" not in flow:
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text="Phiên đăng ký đã hết hạn, bấm nút bên dưới để thử lại nhé.",
+                reply_markup=self._auth_menu_markup(),
+            )
+            return
+        try:
+            player = self.ctx.db.create_player(
+                name=flow["username"],
+                initial_balance=initial_balance_vnd,
+                password=flow["password"],
+                allow_existing=False,
+            )
+            self.ctx.db.bind_telegram_session(tg_id, player["id"])
+            self.ctx.drive.backup_async()
+            await self._send_dashboard(
+                chat_id,
+                player,
+                prefix_banner=f"🎉 <b>ĐĂNG KÝ &amp; ĐĂNG NHẬP THÀNH CÔNG!</b> Tài khoản mới: <b>{player['name']}</b>",
+            )
+        except Exception as exc:
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text=f"⚠️ {exc}",
+                reply_markup=self._auth_menu_markup(),
+            )
 
     async def _cmd_change_password(self, update: Any, context: Any) -> None:
         player = await self._guard(update)
@@ -775,13 +938,49 @@ class TelegramBotService:
         if user is None or not self._is_allowed(user.id):
             return
 
-        player = self.ctx.db.get_telegram_session_player(user.id)
-        if not player:
-            await q.message.reply_text(self._login_prompt_text(), parse_mode="HTML")
+        data = q.data or ""
+
+        # Handle unauthenticated Login / Register wizard buttons first
+        if data == "auth:login":
+            self._auth_flows[user.id] = {"action": "login", "step": "username"}
+            await q.message.reply_text(
+                "👤 <b>ĐĂNG NHẬP</b>\nNhập <b>tên tài khoản</b> của bạn (VD: <code>Ken</code>):",
+                parse_mode="HTML",
+                reply_markup=self._auth_cancel_markup(),
+            )
+            return
+        if data == "auth:register":
+            self._auth_flows[user.id] = {"action": "register", "step": "username"}
+            await q.message.reply_text(
+                "🆕 <b>ĐĂNG KÝ TÀI KHOẢN MỚI</b>\nNhập <b>tên tài khoản</b> bạn muốn đặt (VD: <code>Minh</code>):",
+                parse_mode="HTML",
+                reply_markup=self._auth_cancel_markup(),
+            )
+            return
+        if data == "auth:cancel":
+            self._auth_flows.pop(user.id, None)
+            await q.message.reply_text(
+                self._login_prompt_text(),
+                parse_mode="HTML",
+                reply_markup=self._auth_menu_markup(),
+            )
+            return
+        if data.startswith("auth:cap:"):
+            cap_k = int(data.split(":")[2])
+            await self._finish_register_flow(q.message.chat_id, user.id, cap_k * 1000)
             return
 
-        data = q.data or ""
+        player = self.ctx.db.get_telegram_session_player(user.id)
+        if not player:
+            await q.message.reply_text(
+                self._login_prompt_text(),
+                parse_mode="HTML",
+                reply_markup=self._auth_menu_markup(),
+            )
+            return
+
         if data == "menu:logout":
+            self._auth_flows.pop(user.id, None)
             self.ctx.db.logout_telegram_session(user.id)
             for k in [k for k in self._pending_proposals if k[0] == user.id]:
                 self._pending_proposals.pop(k, None)
@@ -789,6 +988,7 @@ class TelegramBotService:
             await q.message.reply_text(
                 "🚪 <b>Đã đăng xuất!</b>\n\n" + self._login_prompt_text(),
                 parse_mode="HTML",
+                reply_markup=self._auth_menu_markup(),
             )
             return
 
