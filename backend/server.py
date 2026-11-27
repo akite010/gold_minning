@@ -149,9 +149,16 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: Starlette):
         if ctx.drive.enabled:
-            res = await asyncio.to_thread(ctx.drive.restore_from_drive, False)
+            # On Cloud (ephemeral disk), ALWAYS restore authoritative DB from Google Drive
+            # because GameDB() creates an empty schema file during import before lifespan runs.
+            force_restore = "PORT" in os.environ
+            res = await asyncio.to_thread(ctx.drive.restore_from_drive, force_restore)
             if "game.db" in res.get("restored", []):
                 ctx.db = GameDB(db_path=ctx.drive.db_path)
+            if "xsmb_500.json" in res.get("restored", []):
+                ctx.history_payload = load_local_history()
+                ctx.draws = ctx.history_payload.get("draws", [])
+                ctx.draws_by_date = {d["date"]: d for d in ctx.draws}
 
         ctx.db.ensure_default_player()
 
