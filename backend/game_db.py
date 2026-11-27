@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -21,6 +24,38 @@ VN_TZ = timezone(timedelta(hours=7))
 
 def _now_iso() -> str:
     return datetime.now(VN_TZ).isoformat(timespec="seconds")
+
+
+def hash_password(password: str) -> str:
+    """Hash a password securely using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
+    clean = password.strip()
+    if len(clean) < 3:
+        raise ValueError("Mật khẩu phải có ít nhất 3 ký tự.")
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", clean.encode("utf-8"), salt.encode("utf-8"), 120_000)
+    return f"pbkdf2_sha256${salt}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str | None) -> bool:
+    if not stored_hash or not password:
+        return False
+    try:
+        scheme, salt, hex_digest = stored_hash.split("$", 2)
+        if scheme != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac(
+            "sha256", password.strip().encode("utf-8"), salt.encode("utf-8"), 120_000
+        )
+        return hmac.compare_digest(dk.hex(), hex_digest)
+    except Exception:
+        return False
+
+
+def _sanitize_player(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    pw_hash = d.pop("password_hash", None)
+    d["has_password"] = bool(pw_hash)
+    return d
 
 
 class GameDB:
@@ -45,7 +80,14 @@ class GameDB:
                     initial_balance INTEGER NOT NULL,
                     live_balance INTEGER NOT NULL,
                     telegram_id INTEGER UNIQUE,
+                    password_hash TEXT,
                     created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS telegram_sessions (
+                    telegram_id INTEGER PRIMARY KEY,
+                    player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
+                    logged_in_at TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS replay_sessions (
@@ -84,18 +126,20 @@ class GameDB:
                 CREATE INDEX IF NOT EXISTS idx_bets_status_date ON bets(status, draw_date);
                 """
             )
-            # Safe migration for existing databases created before telegram_id existed
+            # Safe migration for existing databases
             cols = [r["name"] for r in conn.execute("PRAGMA table_info(players)").fetchall()]
             if "telegram_id" not in cols:
                 conn.execute("ALTER TABLE players ADD COLUMN telegram_id INTEGER;")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_players_tg_id ON players(telegram_id);")
+            if "password_hash" not in cols:
+                conn.execute("ALTER TABLE players ADD COLUMN password_hash TEXT;")
 
-    # ---------------- Players ----------------
+    # ---------------- Players & Auth ----------------
     def ensure_default_player(self) -> dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM players ORDER BY id ASC LIMIT 1").fetchone()
             if row:
-                return dict(row)
+                return _sanitize_player(row)
         return self.create_player("Người chơi 1", DEFAULT_INITIAL_BALANCE)
 
     def delete_player(self, player_id: int) -> dict[str, Any]:
@@ -113,7 +157,7 @@ class GameDB:
             players = [fallback]
             active_player = fallback
         else:
-            players = [dict(r) for r in remaining]
+            players = [_sanitize_player(r) for r in remaining]
             active_player = players[0]
 
         return {
@@ -123,69 +167,129 @@ class GameDB:
             "players": players,
         }
 
-    def create_player(self, name: str, initial_balance: int = DEFAULT_INITIAL_BALANCE) -> dict[str, Any]:
+    def create_player(
+        self,
+        name: str,
+        initial_balance: int = DEFAULT_INITIAL_BALANCE,
+        password: str | None = None,
+        allow_existing: bool = True,
+    ) -> dict[str, Any]:
         clean = name.strip()[:32]
         if not clean:
             raise ValueError("Tên người chơi không được để trống.")
         bal = max(COST_PER_POINT * 10, int(initial_balance))
+        pw_hash = hash_password(password) if (password and password.strip()) else None
         now = _now_iso()
         with self._connect() as conn:
             existing = conn.execute("SELECT * FROM players WHERE lower(name) = lower(?)", (clean,)).fetchone()
             if existing:
-                return dict(existing)
+                if not allow_existing:
+                    raise ValueError(f"Tên tài khoản \"{clean}\" đã tồn tại. Hãy chọn tên khác hoặc đăng nhập!")
+                return _sanitize_player(existing)
             cur = conn.execute(
-                "INSERT INTO players (name, initial_balance, live_balance, created_at) VALUES (?, ?, ?, ?)",
-                (clean, bal, bal, now),
+                "INSERT INTO players (name, initial_balance, live_balance, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                (clean, bal, bal, pw_hash, now),
             )
             row = conn.execute("SELECT * FROM players WHERE id = ?", (cur.lastrowid,)).fetchone()
-            return dict(row)
+            return _sanitize_player(row)
 
     def list_players(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM players ORDER BY id ASC").fetchall()
-            return [dict(r) for r in rows]
+            return [_sanitize_player(r) for r in rows]
 
     def get_player(self, player_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
-            return dict(row) if row else None
+            return _sanitize_player(row) if row else None
 
-    def get_or_create_telegram_player(
+    def set_player_password(
         self,
-        telegram_id: int,
-        display_name: str,
-        initial_balance: int = DEFAULT_INITIAL_BALANCE,
+        player_id: int,
+        new_password: str,
+        current_password: str | None = None,
     ) -> dict[str, Any]:
-        """Find or create a player account bound to a Telegram user ID."""
+        """Set initial password or change existing password for a player."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            if not row:
+                raise ValueError("Không tìm thấy tài khoản.")
+            if row["password_hash"]:
+                if not current_password or not verify_password(current_password, row["password_hash"]):
+                    raise ValueError("Mật khẩu hiện tại không đúng.")
+            new_hash = hash_password(new_password)
+            conn.execute("UPDATE players SET password_hash = ? WHERE id = ?", (new_hash, player_id))
+            updated = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            return _sanitize_player(updated)
+
+    def authenticate_player(self, username: str, password: str) -> dict[str, Any]:
+        """Verify username + password and return sanitized player record."""
+        clean = (username or "").strip()
+        if not clean or not password:
+            raise ValueError("Vui lòng nhập đầy đủ tên tài khoản và mật khẩu.")
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM players WHERE lower(name) = lower(?)", (clean,)).fetchone()
+            if not row:
+                raise ValueError(f"Không tìm thấy tài khoản \"{clean}\".")
+            if not row["password_hash"]:
+                raise ValueError(
+                    f"Tài khoản \"{row['name']}\" chưa đặt mật khẩu. "
+                    "Hãy mở Web App bấm nút 🔑 Mật khẩu để đặt mật khẩu trước khi đăng nhập Bot!"
+                )
+            if not verify_password(password, row["password_hash"]):
+                raise ValueError("Sai mật khẩu! Vui lòng thử lại.")
+            return _sanitize_player(row)
+
+    # ---------------- Telegram Login Sessions ----------------
+    def login_telegram_session(self, telegram_id: int, username: str, password: str) -> dict[str, Any]:
+        player = self.authenticate_player(username, password)
+        return self.bind_telegram_session(telegram_id, player["id"])
+
+    def bind_telegram_session(self, telegram_id: int, player_id: int) -> dict[str, Any]:
         tg_id = int(telegram_id)
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM players WHERE telegram_id = ?", (tg_id,)).fetchone()
-            if row:
-                return dict(row)
-
-            # Avoid name collision with existing web players
-            base = (display_name or f"TG {tg_id}").strip()[:28] or f"TG {tg_id}"
-            candidate = base
-            suffix = 2
-            while conn.execute("SELECT 1 FROM players WHERE lower(name) = lower(?)", (candidate,)).fetchone():
-                candidate = f"{base[:24]} #{suffix}"
-                suffix += 1
-
-            bal = max(COST_PER_POINT * 10, int(initial_balance))
-            cur = conn.execute(
+            row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            if not row:
+                raise ValueError("Không tìm thấy tài khoản.")
+            conn.execute(
                 """
-                INSERT INTO players (name, initial_balance, live_balance, telegram_id, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO telegram_sessions (telegram_id, player_id, logged_in_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(telegram_id) DO UPDATE SET
+                    player_id = excluded.player_id,
+                    logged_in_at = excluded.logged_in_at
                 """,
-                (candidate, bal, bal, tg_id, _now_iso()),
+                (tg_id, player_id, _now_iso()),
             )
-            created = conn.execute("SELECT * FROM players WHERE id = ?", (cur.lastrowid,)).fetchone()
-            return dict(created)
+            return _sanitize_player(row)
 
-    def list_telegram_players(self) -> list[dict[str, Any]]:
+    def logout_telegram_session(self, telegram_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM telegram_sessions WHERE telegram_id = ?", (int(telegram_id),))
+            return cur.rowcount > 0
+
+    def get_telegram_session_player(self, telegram_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT p.*
+                FROM telegram_sessions ts
+                JOIN players p ON p.id = ts.player_id
+                WHERE ts.telegram_id = ?
+                """,
+                (int(telegram_id),),
+            ).fetchone()
+            return _sanitize_player(row) if row else None
+
+    def list_telegram_sessions(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM players WHERE telegram_id IS NOT NULL ORDER BY id ASC"
+                """
+                SELECT ts.telegram_id, p.id AS player_id, p.name
+                FROM telegram_sessions ts
+                JOIN players p ON p.id = ts.player_id
+                ORDER BY ts.logged_in_at ASC
+                """
             ).fetchall()
             return [dict(r) for r in rows]
 
@@ -203,7 +307,7 @@ class GameDB:
             row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
             if not row:
                 raise ValueError("Không tìm thấy người chơi.")
-            return dict(row)
+            return _sanitize_player(row)
 
     # ---------------- Replay Sessions ----------------
     def get_or_create_active_replay(
@@ -527,11 +631,16 @@ class GameDB:
                     clean, draw["numbers"]
                 )
                 player = conn.execute(
-                    "SELECT id, name, live_balance, telegram_id FROM players WHERE id = ?",
+                    "SELECT id, name, live_balance FROM players WHERE id = ?",
                     (row["player_id"],),
                 ).fetchone()
                 if not player:
                     continue
+                tg_rows = conn.execute(
+                    "SELECT telegram_id FROM telegram_sessions WHERE player_id = ?",
+                    (row["player_id"],),
+                ).fetchall()
+                tg_ids = [int(tr["telegram_id"]) for tr in tg_rows]
                 new_bal = int(player["live_balance"]) + total_payout
                 conn.execute(
                     "UPDATE players SET live_balance = ? WHERE id = ?",
@@ -553,7 +662,8 @@ class GameDB:
                     "bet_id": row["id"],
                     "player_id": player["id"],
                     "player_name": player["name"],
-                    "telegram_id": player["telegram_id"],
+                    "telegram_ids": tg_ids,
+                    "telegram_id": tg_ids[0] if tg_ids else None,
                     "draw_date": row["draw_date"],
                     "total_stake": int(row["total_stake"]),
                     "total_payout": total_payout,

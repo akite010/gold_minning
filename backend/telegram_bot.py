@@ -1,7 +1,8 @@
-"""Interactive Telegram Bot for XSTK Lô Tô Lab (24/7 Cloud + Webhook/Polling dual mode).
+"""Interactive Telegram Bot for XSTK Lô Tô Lab with Username/Password Login Gate.
 
-Shares 100% of the same SQLite database, 500-day XSMB dataset, exact DP point optimizer,
-Strategy Advisor, and Google Drive backup pipeline as the Web App.
+Users MUST authenticate via `/login <username> <password>` or `/register <username> <password> [vốn_k]`
+before accessing any features. Once logged in, their Telegram session binds directly to that
+exact Player account in SQLite (100% synced with Web App & Google Drive!).
 """
 
 from __future__ import annotations
@@ -71,7 +72,6 @@ class TelegramBotService:
         self.allowed_ids: set[int] = {
             int(x.strip()) for x in allowed_raw.split(",") if x.strip().isdigit()
         }
-        # Secret path segment derived from token (never exposes raw token in URL)
         self.webhook_secret = (
             hashlib.sha256(f"xstk-wh:{self.token}".encode("utf-8")).hexdigest()[:24]
             if self.token
@@ -85,7 +85,6 @@ class TelegramBotService:
         self.app: Any = None
         self.mode: str = "disabled"
         self.last_error: str | None = None
-        # Ephemeral per-user action cache for 1-tap inline buttons
         self._pending_proposals: dict[tuple[int, str], dict[str, Any]] = {}
 
     @property
@@ -95,12 +94,16 @@ class TelegramBotService:
     def _is_allowed(self, user_id: int) -> bool:
         return (not self.allowed_ids) or (user_id in self.allowed_ids)
 
-    def _get_player(self, tg_user: Any) -> dict[str, Any]:
-        name = tg_user.full_name or tg_user.username or f"TG {tg_user.id}"
-        return self.ctx.db.get_or_create_telegram_player(
-            telegram_id=tg_user.id,
-            display_name=name,
-            initial_balance=DEFAULT_INITIAL_BALANCE,
+    def _login_prompt_text(self) -> str:
+        return (
+            "🔒 <b>VUI LÒNG ĐĂNG NHẬP ĐỂ DÙNG BOT</b>\n\n"
+            "• <b>Đăng nhập tài khoản đã có</b> (đồng bộ 100% số dư &amp; lịch sử từ Web App):\n"
+            "  <code>/login tên_tài_khoản mật_khẩu</code>\n"
+            "  <i>VD: </i><code>/login Ken 123456</code>\n\n"
+            "• <b>Đăng ký tài khoản mới:</b>\n"
+            "  <code>/register tên_tài_khoản mật_khẩu [vốn_k]</code>\n"
+            "  <i>VD: </i><code>/register Minh 123456 10000</code>\n\n"
+            "💡 <i>Nếu tài khoản cũ trên Web chưa có mật khẩu, hãy mở Web App bấm nút 🔑 Mật khẩu để đặt trước nhé!</i>"
         )
 
     def _main_menu_markup(self):
@@ -123,18 +126,26 @@ class TelegramBotService:
                 InlineKeyboardButton("🏆 Bảng Xếp Hạng", callback_data="menu:bxh"),
                 InlineKeyboardButton("↻ Cập Nhật & Drive", callback_data="menu:sync"),
             ],
+            [
+                InlineKeyboardButton("🚪 Đăng Xuất / Đổi Tài Khoản", callback_data="menu:logout"),
+            ],
         ])
+
+    async def _try_delete_sensitive_msg(self, update: Any) -> None:
+        """Delete user's /login or /register message so plaintext password isn't left in chat."""
+        try:
+            if update.effective_message:
+                await update.effective_message.delete()
+        except Exception:
+            pass
 
     async def start(self) -> None:
         if not self.enabled:
             self.mode = "disabled"
             return
         try:
-            from telegram.ext import (
-                Application,
-                CallbackQueryHandler,
-                CommandHandler,
-            )
+            from telegram import BotCommand
+            from telegram.ext import Application, CallbackQueryHandler, CommandHandler
 
             builder = Application.builder().token(self.token)
             if self.webhook_base:
@@ -142,6 +153,10 @@ class TelegramBotService:
             self.app = builder.build()
 
             self.app.add_handler(CommandHandler(["start", "menu", "help"], self._cmd_start))
+            self.app.add_handler(CommandHandler("login", self._cmd_login))
+            self.app.add_handler(CommandHandler("register", self._cmd_register))
+            self.app.add_handler(CommandHandler("logout", self._cmd_logout))
+            self.app.add_handler(CommandHandler("doimatkhau", self._cmd_change_password))
             self.app.add_handler(CommandHandler("kq", self._cmd_kq))
             self.app.add_handler(CommandHandler("goiy", self._cmd_goiy))
             self.app.add_handler(CommandHandler("chia", self._cmd_chia))
@@ -158,9 +173,9 @@ class TelegramBotService:
             await self.app.start()
 
             try:
-                from telegram import BotCommand
-
                 await self.app.bot.set_my_commands([
+                    BotCommand("login", "Đăng nhập tài khoản (/login tên mật_khẩu)"),
+                    BotCommand("register", "Đăng ký tài khoản mới (/register tên mk [vốn_k])"),
                     BotCommand("start", "Mở bảng điều khiển chính"),
                     BotCommand("kq", "Xem kết quả 27 giải XSMB mới nhất"),
                     BotCommand("goiy", "Gợi ý Top N số hôm nay (VD: /goiy 10)"),
@@ -171,7 +186,8 @@ class TelegramBotService:
                     BotCommand("vi", "Xem số dư, lãi/lỗ & lịch sử gần nhất"),
                     BotCommand("bxh", "Bảng xếp hạng người chơi"),
                     BotCommand("sync", "Cập nhật KQXS mới nhất & backup Drive"),
-                    BotCommand("reset", "Đặt lại ví về 10.000k"),
+                    BotCommand("doimatkhau", "Đổi mật khẩu (/doimatkhau mk_cũ mk_mới)"),
+                    BotCommand("logout", "Đăng xuất / đổi tài khoản khác"),
                 ])
             except Exception:
                 pass
@@ -214,15 +230,14 @@ class TelegramBotService:
         settled_events: list[dict[str, Any]],
         latest_draw: dict[str, Any] | None = None,
     ) -> None:
-        """Push automated 18:35 settlement results to Telegram users."""
+        """Push automated 18:35 settlement results to all logged-in Telegram users."""
         if self.app is None:
             return
         notified_tg_ids: set[int] = set()
         for ev in settled_events:
-            tg_id = ev.get("telegram_id")
-            if not tg_id:
+            tg_ids = ev.get("telegram_ids") or ([ev["telegram_id"]] if ev.get("telegram_id") else [])
+            if not tg_ids:
                 continue
-            notified_tg_ids.add(int(tg_id))
             is_win = ev["net_pnl"] > 0
             header = "🎉 <b>CÓ LÃI HÔM NAY!</b>" if is_win else "📉 <b>KẾT QUẢ QUYẾT TOÁN HÔM NAY</b>"
             items_line = ", ".join(
@@ -232,28 +247,32 @@ class TelegramBotService:
                 for it in ev["items"]
             )
             msg = (
-                f"{header}\n"
+                f"{header} · <b>{ev['player_name']}</b>\n"
                 f"📅 Kỳ quay: <b>{ev['draw_date']}</b>\n"
                 f"🎯 Số đã đánh: {items_line}\n"
                 f"💸 Bỏ ra: <code>{_fmt_k(ev['total_stake'])}</code> → Ăn: <code>{_fmt_k(ev['total_payout'])}</code>\n"
                 f"📊 Lãi / Lỗ: <b>{_fmt_signed_k(ev['net_pnl'])}</b>\n"
                 f"💰 Tiền hiện có: <b>{_fmt_k(ev['balance_after'])}</b>"
             )
-            try:
-                await self.app.bot.send_message(
-                    chat_id=int(tg_id),
-                    text=msg,
-                    parse_mode="HTML",
-                    reply_markup=self._main_menu_markup(),
-                )
-            except Exception:
-                pass
+            for tg_id in tg_ids:
+                notified_tg_ids.add(int(tg_id))
+                try:
+                    await self.app.bot.send_message(
+                        chat_id=int(tg_id),
+                        text=msg,
+                        parse_mode="HTML",
+                        reply_markup=self._main_menu_markup(),
+                    )
+                except Exception:
+                    pass
 
-        # Also notify other Telegram players who didn't have a bet today with latest draw board
         if latest_draw:
-            board_text = format_draw_board_text(latest_draw) + "\n\nBấm nút bên dưới để xem gợi ý cho kỳ tiếp theo:"
-            for p in self.ctx.db.list_telegram_players():
-                tg_id = int(p["telegram_id"])
+            board_text = (
+                format_draw_board_text(latest_draw)
+                + "\n\nBấm nút bên dưới để xem gợi ý cho kỳ tiếp theo:"
+            )
+            for sess in self.ctx.db.list_telegram_sessions():
+                tg_id = int(sess["telegram_id"])
                 if tg_id in notified_tg_ids:
                     continue
                 try:
@@ -266,39 +285,176 @@ class TelegramBotService:
                 except Exception:
                     pass
 
-    # ---------------- Command Handlers ----------------
+    # ---------------- Auth Guard & Dashboard ----------------
     async def _guard(self, update: Any) -> dict[str, Any] | None:
         user = update.effective_user
         if user is None or not self._is_allowed(user.id):
             if update.effective_message:
                 await update.effective_message.reply_text("⛔ Bot này đang ở chế độ riêng tư.")
             return None
-        return self._get_player(user)
+        player = self.ctx.db.get_telegram_session_player(user.id)
+        if not player:
+            if update.effective_message:
+                await update.effective_message.reply_text(
+                    self._login_prompt_text(), parse_mode="HTML"
+                )
+            return None
+        return player
 
+    async def _send_dashboard(self, chat_id: int, player: dict[str, Any], prefix_banner: str = "") -> None:
+        meta = self.ctx.meta()
+        fin = self.ctx.db.get_financial_summary(player["id"], mode="live")
+        drive_st = "Đã kết nối ✅" if self.ctx.drive.enabled else "Chưa bật"
+        pending_line = (
+            f"\n🎫 Đang có <b>{len(fin['pending_bets'])} vé</b> chờ mở thưởng ({_fmt_k(fin['pending_stake'])})"
+            if fin["pending_bets"]
+            else ""
+        )
+        text = (
+            (f"{prefix_banner}\n\n" if prefix_banner else "")
+            + f"👤 Tài khoản: <b>{player['name']}</b>\n"
+            f"💰 Tiền hiện có: <b>{_fmt_k(fin['current_balance'])}</b> (vốn gốc {_fmt_k(fin['initial_balance'])})\n"
+            f"📊 Tổng Lãi / Lỗ: <b>{_fmt_signed_k(fin['net_pnl'])}</b> ({fin['roi_pct']:+.2f}%) · Đã chơi <b>{fin['days_bet']} ngày</b>"
+            f"{pending_line}\n"
+            f"📅 KQXS mới nhất: <code>{meta['last_date']}</code> ({meta['count']} ngày) · ☁️ Drive: <i>{drive_st}</i>\n\n"
+            "Chọn thao tác nhanh bên dưới hoặc dùng lệnh <code>/kq</code> · <code>/goiy 10</code> · <code>/chia 30</code> · <code>/cuoc 27:10</code>:"
+        )
+        await self.app.bot.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode="HTML",
+            reply_markup=self._main_menu_markup(),
+        )
+
+    # ---------------- Auth Commands ----------------
     async def _cmd_start(self, update: Any, _context: Any) -> None:
         player = await self._guard(update)
         if not player:
             return
-        meta = self.ctx.meta()
-        drive_st = "Đã kết nối ✅" if self.ctx.drive.enabled else "Chưa cấu hình"
-        text = (
-            f"👋 Chào <b>{player['name']}</b> đến với <b>XSTK Lô Tô Lab</b>!\n"
-            f"Luật chơi: <b>23 ăn 80</b> (1 điểm = 23k → 1 nháy ăn 80k)\n"
-            f"📅 Dữ liệu: <b>{meta['count']} ngày</b> (mới nhất: <code>{meta['last_date']}</code>)\n"
-            f"💰 Tiền hiện có: <b>{_fmt_k(player['live_balance'])}</b>\n"
-            f"☁️ Google Drive Backup: <i>{drive_st}</i>\n\n"
-            "<b>Các lệnh nhanh:</b>\n"
-            "• <code>/kq</code> — Kết quả 27 giải mới nhất\n"
-            "• <code>/goiy 10</code> — Gợi ý Top 10 số hôm nay\n"
-            "• <code>/chia 30</code> — Chia tối ưu 30 điểm/ngày (9-9-9-3)\n"
-            "• <code>/chienthuat 15000 30</code> — Mục tiêu 15.000k trong 30 ngày\n"
-            "• <code>/cuoc 27:10 62:5</code> — Đặt cược nhanh\n"
-            "• <code>/ve</code> · <code>/vi</code> · <code>/bxh</code> · <code>/sync</code>"
-        )
+        await self._send_dashboard(update.effective_chat.id, player)
+
+    async def _cmd_login(self, update: Any, context: Any) -> None:
+        user = update.effective_user
+        chat_id = update.effective_chat.id
+        if user is None or not self._is_allowed(user.id):
+            await update.effective_message.reply_text("⛔ Bot này đang ở chế độ riêng tư.")
+            return
+
+        args = context.args or []
+        await self._try_delete_sensitive_msg(update)
+        if len(args) < 2:
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text="Cú pháp đăng nhập: <code>/login tên_tài_khoản mật_khẩu</code>\nVD: <code>/login Ken 123456</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        password = args[-1]
+        username = " ".join(args[:-1]).strip()
+        try:
+            player = self.ctx.db.login_telegram_session(user.id, username, password)
+            self.ctx.drive.backup_async()
+            await self._send_dashboard(
+                chat_id,
+                player,
+                prefix_banner=f"✅ <b>ĐĂNG NHẬP THÀNH CÔNG!</b> Chào mừng <b>{player['name']}</b> quay lại.",
+            )
+        except Exception as exc:
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text=f"⚠️ {exc}",
+            )
+
+    async def _cmd_register(self, update: Any, context: Any) -> None:
+        user = update.effective_user
+        chat_id = update.effective_chat.id
+        if user is None or not self._is_allowed(user.id):
+            await update.effective_message.reply_text("⛔ Bot này đang ở chế độ riêng tư.")
+            return
+
+        args = context.args or []
+        await self._try_delete_sensitive_msg(update)
+        if len(args) < 2:
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    "Cú pháp đăng ký: <code>/register tên_tài_khoản mật_khẩu [vốn_k]</code>\n"
+                    "VD: <code>/register Minh 123456 5000</code> (tạo tài khoản Minh vốn 5.000k)"
+                ),
+                parse_mode="HTML",
+            )
+            return
+
+        init_bal = DEFAULT_INITIAL_BALANCE
+        if len(args) >= 3 and args[-1].isdigit():
+            init_bal = int(args[-1]) * 1000
+            password = args[-2]
+            username = " ".join(args[:-2]).strip()
+        else:
+            password = args[-1]
+            username = " ".join(args[:-1]).strip()
+
+        try:
+            player = self.ctx.db.create_player(
+                name=username,
+                initial_balance=init_bal,
+                password=password,
+                allow_existing=False,
+            )
+            self.ctx.db.bind_telegram_session(user.id, player["id"])
+            self.ctx.drive.backup_async()
+            await self._send_dashboard(
+                chat_id,
+                player,
+                prefix_banner=f"🎉 <b>ĐĂNG KÝ &amp; ĐĂNG NHẬP THÀNH CÔNG!</b> Tài khoản mới: <b>{player['name']}</b>",
+            )
+        except Exception as exc:
+            await self.app.bot.send_message(chat_id=chat_id, text=f"⚠️ {exc}")
+
+    async def _cmd_logout(self, update: Any, _context: Any) -> None:
+        user = update.effective_user
+        if user is None:
+            return
+        self.ctx.db.logout_telegram_session(user.id)
+        for k in [k for k in self._pending_proposals if k[0] == user.id]:
+            self._pending_proposals.pop(k, None)
+        self.ctx.drive.backup_async()
         await update.effective_message.reply_text(
-            text, parse_mode="HTML", reply_markup=self._main_menu_markup()
+            "🚪 <b>Đã đăng xuất!</b>\n\n" + self._login_prompt_text(),
+            parse_mode="HTML",
         )
 
+    async def _cmd_change_password(self, update: Any, context: Any) -> None:
+        player = await self._guard(update)
+        if not player:
+            return
+        chat_id = update.effective_chat.id
+        args = context.args or []
+        await self._try_delete_sensitive_msg(update)
+        if len(args) != 2:
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text="Cú pháp: <code>/doimatkhau mật_khẩu_cũ mật_khẩu_mới</code>",
+                parse_mode="HTML",
+            )
+            return
+        try:
+            self.ctx.db.set_player_password(
+                player_id=player["id"],
+                current_password=args[0],
+                new_password=args[1],
+            )
+            self.ctx.drive.backup_async()
+            await self.app.bot.send_message(
+                chat_id=chat_id,
+                text=f"✅ Đã đổi mật khẩu thành công cho tài khoản <b>{player['name']}</b>!",
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            await self.app.bot.send_message(chat_id=chat_id, text=f"⚠️ {exc}")
+
+    # ---------------- Feature Commands (Protected by _guard) ----------------
     async def _cmd_kq(self, update: Any, _context: Any) -> None:
         if not await self._guard(update):
             return
@@ -316,8 +472,7 @@ class TelegramBotService:
         await target_msg.reply_text(text, parse_mode="HTML", reply_markup=self._main_menu_markup())
 
     async def _cmd_goiy(self, update: Any, context: Any) -> None:
-        player = await self._guard(update)
-        if not player:
+        if not await self._guard(update):
             return
         count = 5
         method = "composite"
@@ -343,10 +498,7 @@ class TelegramBotService:
             )
 
         nums = [it["number"] for it in rec["items"]]
-        self._pending_proposals[(tg_id, "goiy")] = {
-            "numbers": nums,
-            "tag": rec["method"],
-        }
+        self._pending_proposals[(tg_id, "goiy")] = {"numbers": nums, "tag": rec["method"]}
         buttons = [
             [
                 InlineKeyboardButton(f"⚡ Cược {count} số × 5đ ({_fmt_k(count*5*COST_PER_POINT)})", callback_data="bet_goiy:5"),
@@ -490,7 +642,7 @@ class TelegramBotService:
             updated = self.ctx.db.get_player(player["id"])
             nums_txt = ", ".join(f"<b>{it['label']}</b>({it['points']}đ)" for it in bet["items"])
             await target_msg.reply_text(
-                f"✅ <b>ĐÃ CHỐT VÉ #{bet['id']} CHO KỲ {draw_date}</b>\n"
+                f"✅ <b>ĐÃ CHỐT VÉ #{bet['id']} ({player['name']}) · KỲ {draw_date}</b>\n"
                 f"🎯 Số đánh: {nums_txt}\n"
                 f"💸 Tổng tiền cược: <b>{_fmt_k(bet['total_stake'])}</b> ({bet['total_points']}đ)\n"
                 f"💰 Tiền còn lại: <b>{_fmt_k(updated['live_balance'])}</b>\n"
@@ -514,11 +666,12 @@ class TelegramBotService:
         pending = fin["pending_bets"]
         if not pending:
             await target_msg.reply_text(
-                "🎫 Bạn chưa có vé nào đang chờ mở thưởng.",
+                f"🎫 Tài khoản <b>{player['name']}</b> chưa có vé nào đang chờ mở thưởng.",
+                parse_mode="HTML",
                 reply_markup=self._main_menu_markup(),
             )
             return
-        lines = ["🎫 <b>VÉ ĐANG CHỜ MỞ THƯỞNG</b>\n"]
+        lines = [f"🎫 <b>VÉ ĐANG CHỜ MỞ THƯỞNG · {player['name']}</b>\n"]
         kb = []
         for b in pending:
             nums = ", ".join(f"{it['label']}({it['points']}đ)" for it in b["items"])
@@ -541,6 +694,7 @@ class TelegramBotService:
             f"💰 <b>SỔ TÀI CHÍNH · {player['name']}</b>",
             f"• Tiền hiện có: <b>{_fmt_k(fin['current_balance'])}</b>"
             + (f" (đang chờ quay: {_fmt_k(fin['pending_stake'])})" if fin["pending_stake"] else ""),
+            f"• Vốn ban đầu: <code>{_fmt_k(fin['initial_balance'])}</code>",
             f"• Tổng Lãi / Lỗ: <b>{_fmt_signed_k(fin['net_pnl'])}</b> ({fin['roi_pct']:+.2f}%)",
             f"• Tổng đã cược: <code>{_fmt_k(fin['total_staked'])}</code> → Tổng ăn: <code>{_fmt_k(fin['total_returned'])}</code>",
             f"• Số ngày có lãi: <b>{fin['winning_days']}/{fin['days_bet']}</b> ({fin['win_day_rate_pct']}%)",
@@ -620,11 +774,26 @@ class TelegramBotService:
         user = update.effective_user
         if user is None or not self._is_allowed(user.id):
             return
-        player = self._get_player(user)
+
+        player = self.ctx.db.get_telegram_session_player(user.id)
+        if not player:
+            await q.message.reply_text(self._login_prompt_text(), parse_mode="HTML")
+            return
+
         data = q.data or ""
+        if data == "menu:logout":
+            self.ctx.db.logout_telegram_session(user.id)
+            for k in [k for k in self._pending_proposals if k[0] == user.id]:
+                self._pending_proposals.pop(k, None)
+            self.ctx.drive.backup_async()
+            await q.message.reply_text(
+                "🚪 <b>Đã đăng xuất!</b>\n\n" + self._login_prompt_text(),
+                parse_mode="HTML",
+            )
+            return
 
         if data == "menu:home":
-            await self._cmd_start(update, None)
+            await self._send_dashboard(q.message.chat_id, player)
         elif data == "menu:kq":
             await self._send_latest_draw(q.message)
         elif data.startswith("menu:goiy:"):

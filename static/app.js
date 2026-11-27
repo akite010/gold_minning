@@ -294,10 +294,11 @@ function bindEvents() {
   document.getElementById("btn-confirm-player").addEventListener("click", async () => {
     const name = document.getElementById("input-player-name").value.trim();
     const bal = kToVND(document.getElementById("input-player-balance").value, 10000000);
+    const password = document.getElementById("input-player-password").value.trim();
     try {
       const res = await api("/api/players", {
         method: "POST",
-        body: JSON.stringify({ name, initial_balance: bal }),
+        body: JSON.stringify({ name, initial_balance: bal, password: password || null }),
       });
       state.players = res.players;
       state.playerId = res.player.id;
@@ -305,9 +306,41 @@ function bindEvents() {
       renderPlayerSelect();
       modalP.classList.add("hidden");
       document.getElementById("input-player-name").value = "";
+      document.getElementById("input-player-password").value = "";
       state.slip.clear();
       await loadState(true);
       showToast(`Đã tạo và chuyển sang "${res.player.name}"`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Modal: Set / Change Password
+  const modalPw = document.getElementById("modal-password");
+  document.getElementById("btn-player-password").addEventListener("click", () => {
+    const cur = state.players.find((p) => p.id === state.playerId);
+    if (!cur) return;
+    document.getElementById("modal-pw-title").textContent = cur.has_password
+      ? `Đổi Mật Khẩu · ${cur.name}`
+      : `Đặt Mật Khẩu · ${cur.name}`;
+    document.getElementById("field-cur-password").classList.toggle("hidden", !cur.has_password);
+    document.getElementById("input-cur-password").value = "";
+    document.getElementById("input-new-password").value = "";
+    modalPw.classList.remove("hidden");
+  });
+  document.getElementById("btn-cancel-pw").addEventListener("click", () => modalPw.classList.add("hidden"));
+  document.getElementById("btn-confirm-pw").addEventListener("click", async () => {
+    const curPw = document.getElementById("input-cur-password").value.trim();
+    const newPw = document.getElementById("input-new-password").value.trim();
+    try {
+      const res = await api(`/api/players/${state.playerId}/password`, {
+        method: "POST",
+        body: JSON.stringify({ current_password: curPw || null, new_password: newPw }),
+      });
+      state.players = res.players;
+      renderPlayerSelect();
+      modalPw.classList.add("hidden");
+      showToast(`Đã lưu mật khẩu cho "${res.player.name}"! Bạn có thể dùng /login trên Telegram.`);
     } catch (err) {
       showToast(err.message, true);
     }

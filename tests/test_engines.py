@@ -307,12 +307,20 @@ def test_telegram_bet_parser_and_player_binding(tmp_path: Path):
     ]
 
     db = GameDB(db_path=tmp_path / "tg_test.db")
-    p1 = db.get_or_create_telegram_player(telegram_id=999001, display_name="Minh")
-    p2 = db.get_or_create_telegram_player(telegram_id=999001, display_name="Minh")
-    assert p1["id"] == p2["id"]
-    assert p1["telegram_id"] == 999001
+    p1 = db.create_player("Ken", 500_000, password="secret123")
+    assert p1["has_password"] is True
+    assert "password_hash" not in p1
 
-    # Place bet and verify detailed auto-settle carries telegram_id for notification
+    # Wrong password rejected
+    with pytest.raises(ValueError):
+        db.login_telegram_session(999001, "Ken", "wrongpass")
+
+    # Right password (case-insensitive username) logs into exact existing account
+    logged = db.login_telegram_session(999001, "ken", "secret123")
+    assert logged["id"] == p1["id"]
+    assert db.get_telegram_session_player(999001)["id"] == p1["id"]
+
+    # Place bet and verify detailed auto-settle carries logged-in telegram_id for notification
     db.place_live_bet(p1["id"], "2026-12-01", [{"number": 27, "points": 10}], {})
     events = db.auto_settle_live_bets_detailed(
         {"2026-12-01": {"date": "2026-12-01", "numbers": [27, 27] + [1] * 25}}
@@ -320,6 +328,11 @@ def test_telegram_bet_parser_and_player_binding(tmp_path: Path):
     assert len(events) == 1
     assert events[0]["telegram_id"] == 999001
     assert events[0]["net_pnl"] == 10 * (2 * 80_000 - 23_000)
+
+    # Logout clears session without deleting player
+    assert db.logout_telegram_session(999001) is True
+    assert db.get_telegram_session_player(999001) is None
+    assert db.get_player(p1["id"]) is not None
 
 
 def test_drive_sync_sqlite_snapshot_and_csv_export(tmp_path: Path):

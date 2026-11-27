@@ -220,11 +220,43 @@ def create_app(
             body = await request.json()
             name = str(body.get("name", "")).strip()
             init_bal = int(body.get("initial_balance", DEFAULT_INITIAL_BALANCE))
-            player = ctx.db.create_player(name, init_bal)
+            password = body.get("password")
+            player = ctx.db.create_player(
+                name,
+                init_bal,
+                password=str(password) if password else None,
+            )
             ctx.drive.backup_async()
             return JSONResponse({"player": player, "players": ctx.db.list_players()})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_set_player_password(request: Request):
+        try:
+            player_id = int(request.path_params["player_id"])
+            body = await request.json()
+            new_pw = str(body.get("new_password", ""))
+            cur_pw = body.get("current_password")
+            player = ctx.db.set_player_password(
+                player_id=player_id,
+                new_password=new_pw,
+                current_password=str(cur_pw) if cur_pw else None,
+            )
+            ctx.drive.backup_async()
+            return JSONResponse({"player": player, "players": ctx.db.list_players()})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_auth_login(request: Request):
+        try:
+            body = await request.json()
+            player = ctx.db.authenticate_player(
+                username=str(body.get("name", "")),
+                password=str(body.get("password", "")),
+            )
+            return JSONResponse({"player": player})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
 
     async def api_delete_player(request: Request):
         try:
@@ -545,7 +577,9 @@ def create_app(
         Route("/api/players", api_list_players, methods=["GET"]),
         Route("/api/players", api_create_player, methods=["POST"]),
         Route("/api/players/{player_id:int}", api_delete_player, methods=["DELETE"]),
+        Route("/api/players/{player_id:int}/password", api_set_player_password, methods=["POST"]),
         Route("/api/players/{player_id:int}/reset-live", api_reset_live, methods=["POST"]),
+        Route("/api/auth/login", api_auth_login, methods=["POST"]),
         Route("/api/recommend", api_recommend, methods=["GET"]),
         Route("/api/daily-budget-plan", api_daily_budget_plan, methods=["POST"]),
         Route("/api/strategy-advisor", api_strategy_advisor, methods=["POST"]),
