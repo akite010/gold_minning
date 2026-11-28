@@ -461,20 +461,32 @@ class TelegramBotService:
             reply_markup=self._points_picker_markup(),
         )
 
-    async def _send_daily_plan(self, target_msg: Any, tg_id: int, pts: int) -> None:
+    async def _send_daily_plan(
+        self,
+        target_msg: Any,
+        tg_id: int,
+        pts: int,
+        method: str = "composite",
+    ) -> None:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
         self._flows.pop(tg_id, None)
         await self._auto_refresh_if_needed()
-        res = build_daily_budget_plan(self.ctx.draws, daily_points=pts, method="composite")
+        method_names = {
+            "composite": "Tổng hợp (14 ngày + 500 ngày)",
+            "recent_14": "Về nhiều 14 ngày gần đây",
+            "lo_gan": "Lâu chưa về nhất",
+            "random": "Ngẫu nhiên mới",
+        }
+        res = build_daily_budget_plan(self.ctx.draws, daily_points=pts, method=method)
         lines = [
             f"🎯 <b>PHƯƠNG ÁN TỐI ƯU CHO {res['daily_points']} ĐIỂM ({res['daily_stake_k']})</b>",
-            f"📅 Kỳ quay: <b>{self.ctx.next_live_date()}</b>\n",
+            f"📅 Kỳ quay: <b>{self.ctx.next_live_date()}</b> · Kiểu số: <i>{method_names.get(method, method)}</i>\n",
         ]
         kb_rows = []
         for idx, p in enumerate(res["plans"]):
             picks_str = ", ".join(
-                f"<b>{pk['label']}</b>({pk['points']}đ{'·lót' if pk['role']=='hedge' else ''})"
+                f"<b>{pk['label']}</b>({pk['points']}đ{'·phụ' if pk['role']=='hedge' else ''})"
                 for pk in p["picks"]
             )
             star = " ⭐" if p["recommended"] else ""
@@ -495,6 +507,12 @@ class TelegramBotService:
                     callback_data=f"apply:{key}",
                 )
             ])
+        # Plain-Vietnamese 1-tap number refresh row (zero lottery slang!)
+        kb_rows.append([
+            InlineKeyboardButton("🔥 Nhiều 14 ngày", callback_data=f"ptsm:{pts}:recent_14"),
+            InlineKeyboardButton("⏳ Lâu chưa về", callback_data=f"ptsm:{pts}:lo_gan"),
+            InlineKeyboardButton("🎲 Đổi ngẫu nhiên", callback_data=f"ptsm:{pts}:random"),
+        ])
         kb_rows.append([
             InlineKeyboardButton("🔁 Chọn số điểm khác", callback_data="menu:goiy"),
             InlineKeyboardButton("🏠 Menu chính", callback_data="menu:home"),
@@ -778,6 +796,9 @@ class TelegramBotService:
             await self._ask_daily_points(q.message, user.id, player)
         elif data.startswith("pts:"):
             await self._send_daily_plan(q.message, user.id, int(data.split(":")[1]))
+        elif data.startswith("ptsm:"):
+            _, p_str, m_key = data.split(":", 2)
+            await self._send_daily_plan(q.message, user.id, int(p_str), method=m_key)
         elif data == "menu:vi":
             self._flows.pop(user.id, None)
             await self._send_wallet(q.message, player)

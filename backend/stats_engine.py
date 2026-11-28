@@ -145,6 +145,7 @@ def analyze_numbers(
 
     total_hits_arr = mat.sum(axis=0)
     days_appeared_arr = appeared.sum(axis=0)
+    recent_14 = mat[-min(14, t_len):].sum(axis=0)
     recent_30 = mat[-min(30, t_len):].sum(axis=0)
     yesterday_hits = mat[-1]
 
@@ -186,15 +187,12 @@ def analyze_numbers(
         z_score = (k - expected_hits_each) / sd_hits_each if sd_hits_each > 0 else 0.0
         gap_tail_prob = P_MISS_DAY ** cur_gap  # P(Gap >= cur_gap)
 
-        # Composite RANKING score (long-term posterior + recent 30-day momentum).
-        # This is only an ordering heuristic, NOT a probability: walk-forward
-        # calibration on real XSMB data shows numbers ranked top by this score hit
-        # at the same ~23.8% daily rate as any other number (the old code displayed
-        # 1-(1-score)^27 ≈ 27-30%, which overstated the real rate).
-        recent_w = min(30, t_len)
+        # Composite RANKING score (40% long-term + 60% recent 14-day momentum) so
+        # the suggested set refreshes naturally every few days instead of staying frozen.
+        recent_w = min(14, t_len)
         recent_draws = NUM_PRIZES * recent_w
-        recent_rate = (float(recent_30[n]) + 8.0) / (recent_draws + 800.0)
-        composite_score = 0.65 * post_mean + 0.35 * recent_rate
+        recent_rate = (float(recent_14[n]) + 4.0) / (recent_draws + 400.0)
+        composite_score = 0.40 * post_mean + 0.60 * recent_rate
         # Honest hit probability: draws are i.i.d. uniform, so every number has
         # exactly 1 - 0.99^27 chance of appearing at least once per day.
         est_hit_prob = P_HIT_DAY
@@ -215,6 +213,7 @@ def analyze_numbers(
             "expected_hits": round(expected_hits_each, 2),
             "days_appeared": int(days_appeared_arr[n]),
             "hit_day_rate": round(float(days_appeared_arr[n]) / t_len * 100.0, 2),
+            "recent_14_hits": int(recent_14[n]),
             "recent_30_hits": int(recent_30[n]),
             "current_gap": cur_gap,
             "max_gap": max_gap,
@@ -279,17 +278,20 @@ def recommend_numbers(
     w_days = analysis["window_days"]
 
     if method == "hot":
-        ranked = sorted(records, key=lambda r: (-r["total_hits"], -r["recent_30_hits"], r["number"]))
+        ranked = sorted(records, key=lambda r: (-r["total_hits"], -r["recent_14_hits"], r["number"]))
         method_label = "Về nhiều nhất"
+    elif method == "recent_14":
+        ranked = sorted(records, key=lambda r: (-r["recent_14_hits"], -r["recent_30_hits"], -r["total_hits"], r["number"]))
+        method_label = "Về nhiều 14 ngày gần đây"
     elif method == "lo_gan":
-        ranked = sorted(records, key=lambda r: (-r["current_gap"], r["recent_30_hits"], r["number"]))
-        method_label = "Lâu chưa về nhất (Lô gan)"
+        ranked = sorted(records, key=lambda r: (-r["current_gap"], r["recent_14_hits"], r["number"]))
+        method_label = "Lâu chưa về nhất"
     elif method == "lo_roi":
         ranked = sorted(
             records,
             key=lambda r: (-r["yesterday_hits"], -r["repeat_rate_pct"], -r["composite_score"], r["number"]),
         )
-        method_label = "Vừa về hôm qua (Lô rơi)"
+        method_label = "Vừa về hôm qua"
     elif method == "random":
         rng = np.random.default_rng(seed)
         idx = rng.choice(len(records), size=k, replace=False)
@@ -299,9 +301,9 @@ def recommend_numbers(
         method = "composite"
         ranked = sorted(
             records,
-            key=lambda r: (-r["composite_score"], -r["recent_30_hits"], -r["total_hits"], r["number"]),
+            key=lambda r: (-r["composite_score"], -r["recent_14_hits"], -r["total_hits"], r["number"]),
         )
-        method_label = "Điểm tổng hợp cao nhất"
+        method_label = "Tổng hợp (14 ngày + 500 ngày)"
 
     picked = []
     for rank, r in enumerate(ranked[:k], start=1):
@@ -447,11 +449,11 @@ def build_daily_budget_plan(
             _make_plan(
                 plan_id="daily_3_plus_1",
                 badge="🏆 Tối ưu tỷ lệ ngày LÃI cao nhất (56,18%)",
-                title=f"3 Chủ Lực ({threshold}đ) + 1 Lót ({rem}đ)",
+                title=f"3 Số Chính ({threshold}đ) + 1 Số Phụ ({rem}đ)",
                 summary=(
-                    f"Dồn đúng {threshold}đ vào 3 số mạnh nhất để trúng 1 con bất kỳ là ĐÃ CÓ LÃI ngay "
+                    f"Đặt {threshold}đ vào 3 số chính để trúng 1 số bất kỳ là ĐÃ CÓ LÃI ngay "
                     f"(+{_fmt_k(threshold * PAYOUT_PER_HIT - total_stake)}). "
-                    f"Còn thừa {rem}đ lót thêm số thứ 4 giúp tăng tỷ lệ có số về lên 66,79% (giảm nguy cơ mất trắng!)."
+                    f"Còn dư {rem}đ đặt thêm số thứ 4 giúp tăng tỷ lệ có số về lên 66,79% (giảm nguy cơ mất trắng!)."
                 ),
                 weights=w_best,
                 roles=["anchor", "anchor", "anchor", "hedge"],
@@ -466,11 +468,11 @@ def build_daily_budget_plan(
         plans.append(
             _make_plan(
                 plan_id="daily_even_3",
-                badge="💎 Điểm ngọt 3 số · Trúng 1 con lãi dày hơn",
+                badge="💎 Chia đều 3 số · Trúng 1 số lãi dày hơn",
                 title=f"Chia Đều 3 Số ({'-'.join(f'{w}đ' for w in w3)})",
                 summary=(
-                    "Chia đều toàn bộ giới hạn ngày cho 3 số tốt nhất. Tỷ lệ ngày có lãi đạt 56,06% "
-                    "và khi trúng 1 nháy sẽ ăn lãi dày hơn so với kiểu có số lót."
+                    "Chia đều toàn bộ điểm ngày cho 3 số. Tỷ lệ ngày có lãi đạt 56,06% "
+                    "và khi trúng 1 số sẽ ăn lãi dày hơn so với kiểu có số phụ."
                 ),
                 weights=w3,
                 roles=["anchor", "anchor", "anchor"],
@@ -478,18 +480,18 @@ def build_daily_budget_plan(
             )
         )
 
-    # Plan 3: Low-wipeout spread (10 numbers if X >= 10, else min(X, 6) numbers)
+    # Plan 3: Low-wipeout spread (10 numbers if X >= 10, else 2 numbers)
     if x_pts >= 10:
         q10, r10 = divmod(x_pts, 10)
         w10 = [q10 + (1 if i < r10 else 0) for i in range(10)]
         plans.append(
             _make_plan(
                 plan_id="daily_spread_10",
-                badge="🛡 Đỡ trắng tay nhất (94,19% có số về)",
-                title=f"Dàn Đều 10 Số ({w10[-1]}–{w10[0]}đ/số)" if w10[0] != w10[-1] else f"Dàn Đều 10 Số ({w10[0]}đ/số)",
+                badge="🛡 Ít bị trắng tay nhất (94,19% có số về)",
+                title=f"Rải Đều 10 Số ({w10[-1]}–{w10[0]}đ/số)" if w10[0] != w10[-1] else f"Rải Đều 10 Số ({w10[0]}đ/số)",
                 summary=(
-                    "Rải giới hạn ngày sang 10 số: gần như ngày nào cũng có số nổ (94,19%), rất ít khi mất trắng. "
-                    "Cần tổng từ 3 nháy trở lên để có lãi (cơ hội 51,54%)."
+                    "Rải giới hạn ngày sang 10 số: gần như ngày nào cũng có số trúng (94,19%), rất ít khi mất trắng. "
+                    "Cần tổng từ 3 lần xuất hiện trở lên để có lãi (cơ hội 51,54%)."
                 ),
                 weights=w10,
                 roles=["even"] * 10,
@@ -502,25 +504,25 @@ def build_daily_budget_plan(
         plans.append(
             _make_plan(
                 plan_id="daily_even_2",
-                badge="⚖️ Song thủ 2 số · Dễ gỡ vốn",
-                title=f"Song Thủ 2 Số ({w2[0]}đ – {w2[1]}đ)",
-                summary="Chia giới hạn ngày thành 2 số mạnh nhất — trúng 1 nháy ăn đậm ngay.",
+                badge="⚖️ Chia đều 2 số",
+                title=f"Chia Đều 2 Số ({w2[0]}đ – {w2[1]}đ)",
+                summary="Chia giới hạn ngày thành 2 số — trúng 1 số ăn lãi ngay.",
                 weights=w2,
                 roles=["anchor", "anchor"],
                 recommended=len(plans) == 0,
             )
         )
 
-    # Plan 4: High-reward 2 numbers (when X >= 10) or 1 number Bạch thủ
+    # Plan 4: All-in 1 number
     if x_pts >= 2:
         plans.append(
             _make_plan(
                 plan_id="daily_single_1",
-                badge="⚡ Săn ăn đậm nhất (+248% nếu trúng)",
-                title=f"Bạch Thủ 1 Số Duy Nhất ({x_pts}đ)",
+                badge="⚡ Ăn đậm nhất (+248% nếu trúng)",
+                title=f"Dồn Vào 1 Số Duy Nhất ({x_pts}đ)",
                 summary=(
-                    f"Dồn toàn bộ {x_pts}đ ({_fmt_k(total_stake)}) vào duy nhất số #1 mạnh nhất. "
-                    f"Tỷ lệ trúng là 23,77%, nhưng hễ về 1 nháy là lãi ngay +{_fmt_k(x_pts * (PAYOUT_PER_HIT - COST_PER_POINT))}!"
+                    f"Dồn toàn bộ {x_pts}đ ({_fmt_k(total_stake)}) vào duy nhất 1 số. "
+                    f"Tỷ lệ trúng là 23,77%, nhưng trúng 1 lần là lãi ngay +{_fmt_k(x_pts * (PAYOUT_PER_HIT - COST_PER_POINT))}!"
                 ),
                 weights=[x_pts],
                 roles=["anchor"],
@@ -531,9 +533,9 @@ def build_daily_budget_plan(
         plans.append(
             _make_plan(
                 plan_id="daily_single_1",
-                badge="⚡ Bạch thủ 1 điểm",
+                badge="⚡ 1 điểm",
                 title="1 Số Duy Nhất (1đ)",
-                summary="Với giới hạn 1 điểm/ngày (23k), đánh thẳng vào số #1 tốt nhất hôm nay.",
+                summary="Với giới hạn 1 điểm/ngày (23k), đánh vào 1 số duy nhất.",
                 weights=[1],
                 roles=["anchor"],
                 recommended=True,
