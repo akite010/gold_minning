@@ -11,17 +11,25 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
+import html
 import os
 import re
 from typing import Any, TYPE_CHECKING
 
-from .config import COST_PER_POINT, DEFAULT_INITIAL_BALANCE, PRIZE_LABELS
-from .stats_engine import _fmt_k, build_daily_budget_plan
+from .config import (
+    COST_PER_POINT,
+    DAILY_SUGGESTION_HOUR,
+    DAILY_SUGGESTION_MINUTE,
+    DEFAULT_INITIAL_BALANCE,
+    PRIZE_LABELS,
+)
+from .stats_engine import _fmt_k, build_daily_budget_plan, recommend_numbers
 
 if TYPE_CHECKING:
     from .server import AppContext
 
 VN_TZ = timezone(timedelta(hours=7))
+DAILY_SUGGESTION_PUSH_TYPE = "daily_suggestion_1630"
 
 
 def _fmt_signed_k(vnd: float | int) -> str:
@@ -152,10 +160,29 @@ class TelegramBotService:
             [InlineKeyboardButton("🏠 Menu chính", callback_data="menu:home")],
         ])
 
+    def _daily_reminder_markup(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("🎯 Chốt 10đ (230k)", callback_data="pts:10"),
+                InlineKeyboardButton("🎯 Chốt 20đ (460k)", callback_data="pts:20"),
+            ],
+            [
+                InlineKeyboardButton("🎯 Chốt 30đ (690k)", callback_data="pts:30"),
+                InlineKeyboardButton("🎯 Chốt 50đ (1.150k)", callback_data="pts:50"),
+            ],
+            [
+                InlineKeyboardButton("🔢 Nhập điểm khác", callback_data="menu:goiy"),
+                InlineKeyboardButton("💰 Tình Trạng Ví", callback_data="menu:vi"),
+            ],
+        ])
+
     def _login_prompt_text(self) -> str:
         return (
             "🔒 <b>XSTK Lô Tô Lab · Hệ Thống Riêng Tư</b>\n\n"
-            "Bấm <b>Đăng Nhập</b> bằng tài khoản do quản trị viên cấp để dùng ví &amp; lịch sử của bạn."
+            "Bấm <b>Đăng Nhập</b> bằng tài khoản do quản trị viên cấp để dùng ví &amp; lịch sử của bạn.\n"
+            "📞 Liên hệ cấp tài khoản: Telegram @leminh0255 · Zalo <code>0898 258 951</code>"
         )
 
     async def _try_delete_sensitive_msg(self, update: Any) -> None:
@@ -316,6 +343,108 @@ class TelegramBotService:
                 except Exception:
                     pass
 
+    def has_pending_daily_suggestion_recipients(self, target_date: str) -> bool:
+        """Return True if at least one active logged-in Telegram user still needs today's 16:30 push."""
+        for sess in self.ctx.db.list_telegram_sessions():
+            tg_id = int(sess["telegram_id"])
+            if not self._is_allowed(tg_id):
+                continue
+            if not self.ctx.db.has_bot_push_sent(DAILY_SUGGESTION_PUSH_TYPE, target_date, tg_id):
+                return True
+        return False
+
+    def build_daily_suggestion_message(
+        self,
+        target_date: str,
+        player_name: str | None = None,
+        live_balance: int | None = None,
+        pending_count: int = 0,
+    ) -> str:
+        """Build the 16:30 pre-draw suggestion message with top numbers & optimal hit/profit sets."""
+        rec = recommend_numbers(self.ctx.draws, count=5, method="composite")
+        items = rec.get("items", [])
+        plan_res = build_daily_budget_plan(self.ctx.draws, daily_points=30, method="composite")
+        plans_by_id = {p["id"]: p for p in plan_res.get("plans", [])}
+        last_date = self.ctx.draws[-1]["date"] if self.ctx.draws else "—"
+
+        lines = [
+            f"⏰ <b>NHẮC CHƠI {DAILY_SUGGESTION_HOUR:02d}:{DAILY_SUGGESTION_MINUTE:02d} · GỢI Ý PHIÊN {target_date}</b>",
+            "<i>Còn 2 tiếng nữa đến giờ mở thưởng 18:30!</i>\n",
+            f"🔥 <b>Top {len(items)} số nổi bật · {rec.get('method_label', 'Tổng hợp')}:</b>",
+        ]
+        for it in items:
+            lines.append(f"{it['rank']}. <b>{it['label']}</b> · {it['reason']}")
+
+        p_3_1 = plans_by_id.get("daily_3_plus_1")
+        p_even_3 = plans_by_id.get("daily_even_3")
+        if p_3_1 or p_even_3:
+            lines.append("\n🎯 <b>Bộ số có tỷ lệ trúng &amp; lãi cao nhất phiên hôm nay:</b>")
+            if p_3_1 and len(p_3_1.get("picks", [])) >= 4:
+                anchors = ", ".join(f"<b>{pk['label']}</b>" for pk in p_3_1["picks"][:3])
+                hedge = p_3_1["picks"][3]["label"]
+                lines.append(
+                    f"• <b>3 số chính + 1 phụ:</b> {anchors} + phụ <b>{hedge}</b>\n"
+                    f"  → Tỷ lệ có số về: <b>{p_3_1['prob_any_hit_pct']}%</b> · Tỷ lệ ngày LÃI: <b>{p_3_1['prob_profit_pct']}%</b>"
+                )
+            if p_even_3 and len(p_even_3.get("picks", [])) >= 3:
+                top3 = ", ".join(f"<b>{pk['label']}</b>" for pk in p_even_3["picks"][:3])
+                lines.append(
+                    f"• <b>3 số đồng điểm:</b> {top3}\n"
+                    f"  → Tỷ lệ có số về &amp; LÃI: <b>{p_even_3['prob_profit_pct']}%</b>"
+                )
+
+        if player_name is not None and live_balance is not None:
+            safe_name = html.escape(str(player_name))
+            ticket_note = (
+                f"✅ <i>Đã có {pending_count} vé chờ kỳ hôm nay</i>"
+                if pending_count > 0
+                else "⏳ <i>Chưa chốt vé kỳ hôm nay</i>"
+            )
+            lines.append(f"\n💰 Ví <b>{safe_name}</b>: <b>{_fmt_k(live_balance)}</b> · {ticket_note}")
+
+        lines.append(
+            f"📅 Dữ liệu đến <code>{last_date}</code> ({rec.get('window_days', 0)} ngày) · "
+            "Bấm nhanh số điểm bên dưới để chốt vé 1 chạm:"
+        )
+        return "\n".join(lines)
+
+    async def push_daily_suggestions(self, target_date: str, force: bool = False) -> int:
+        """Auto-push the 16:30 daily number suggestions to every logged-in Telegram user (once/day)."""
+        if self.app is None or not self.ctx.draws:
+            return 0
+        sessions = self.ctx.db.list_telegram_sessions()
+        if not sessions:
+            return 0
+
+        sent_count = 0
+        markup = self._daily_reminder_markup()
+        for sess in sessions:
+            tg_id = int(sess["telegram_id"])
+            if not self._is_allowed(tg_id):
+                continue
+            if not force and self.ctx.db.has_bot_push_sent(DAILY_SUGGESTION_PUSH_TYPE, target_date, tg_id):
+                continue
+            player_id = int(sess["player_id"])
+            pending_cnt = self.ctx.db.count_pending_live_bets_for_date(player_id, target_date)
+            text = self.build_daily_suggestion_message(
+                target_date=target_date,
+                player_name=sess.get("name"),
+                live_balance=sess.get("live_balance"),
+                pending_count=pending_cnt,
+            )
+            try:
+                await self.app.bot.send_message(
+                    chat_id=tg_id,
+                    text=text,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                )
+                self.ctx.db.record_bot_push_sent(DAILY_SUGGESTION_PUSH_TYPE, target_date, tg_id)
+                sent_count += 1
+            except Exception:
+                pass
+        return sent_count
+
     # ---------------- Auth Guard & Dashboard ----------------
     async def _guard(self, update: Any) -> dict[str, Any] | None:
         user = update.effective_user
@@ -342,7 +471,8 @@ class TelegramBotService:
             (f"{banner}\n\n" if banner else "")
             + f"👤 <b>{player['name']}</b> · 💰 Ví: <b>{_fmt_k(fin['current_balance'])}</b>{pending_str}\n"
             f"📊 Lãi/Lỗ: <b>{_fmt_signed_k(fin['net_pnl'])}</b> ({fin['roi_pct']:+.1f}%) · Đã chơi: <b>{fin['days_bet']} ngày</b>\n"
-            f"📅 KQXS mới nhất: <code>{last_date}</code> (tự động cập nhật 18:35 hằng ngày)"
+            f"📅 KQXS mới nhất: <code>{last_date}</code>\n"
+            f"⏰ Tự động: Gợi ý số <b>{DAILY_SUGGESTION_HOUR:02d}:{DAILY_SUGGESTION_MINUTE:02d}</b> · Cập nhật KQ &amp; trả thưởng <b>18:35</b>"
         )
         await self.app.bot.send_message(
             chat_id=chat_id,
@@ -395,7 +525,8 @@ class TelegramBotService:
             chat_id=chat_id,
             text=(
                 "⛔ <b>Hệ thống không mở tự đăng ký.</b>\n"
-                "Vui lòng liên hệ quản trị viên để được cấp tài khoản, sau đó bấm <b>Đăng Nhập</b>."
+                "Vui lòng liên hệ quản trị viên (Telegram @leminh0255 hoặc Zalo <code>0898 258 951</code>) "
+                "để được cấp tài khoản, sau đó bấm <b>Đăng Nhập</b>."
             ),
             parse_mode="HTML",
             reply_markup=self._auth_menu_markup(),
@@ -746,7 +877,7 @@ class TelegramBotService:
         if data == "auth:register":
             await q.message.reply_text(
                 "⛔ <b>Hệ thống không mở tự đăng ký.</b>\n"
-                "Vui lòng liên hệ quản trị viên để được cấp tài khoản.",
+                "Vui lòng liên hệ quản trị viên (Telegram @leminh0255 hoặc Zalo <code>0898 258 951</code>) để được cấp tài khoản.",
                 parse_mode="HTML",
                 reply_markup=self._auth_menu_markup(),
             )
@@ -827,5 +958,6 @@ class TelegramBotService:
             "username": uname or None,
             "bot_url": f"https://t.me/{uname}" if uname else None,
             "desktop_url": f"tg://resolve?domain={uname}" if uname else None,
+            "daily_push_time": f"{DAILY_SUGGESTION_HOUR:02d}:{DAILY_SUGGESTION_MINUTE:02d}",
             "has_error": bool(self.last_error),
         }

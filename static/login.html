@@ -145,7 +145,32 @@
       text-align: center;
       font-size: 0.8rem;
       color: var(--muted);
-      line-height: 1.5;
+      line-height: 1.55;
+    }
+    .contact-links {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+    .contact-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: #e0f2fe;
+      text-decoration: none;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .contact-chip:hover {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: rgba(56, 189, 248, 0.55);
     }
   </style>
 </head>
@@ -191,7 +216,11 @@
 
     <div class="footer-note">
       Hệ thống không mở tự đăng ký.<br />
-      Nếu chưa có tài khoản hoặc quên mật khẩu, vui lòng liên hệ quản trị viên.
+      Nếu chưa có tài khoản hoặc quên mật khẩu, vui lòng liên hệ quản trị viên:
+      <div class="contact-links">
+        <a class="contact-chip" href="https://t.me/leminh0255" target="_blank" rel="noopener noreferrer">✈️ Tele: @leminh0255</a>
+        <a class="contact-chip" href="https://zalo.me/0898258951" target="_blank" rel="noopener noreferrer">💬 Zalo: 0898 258 951</a>
+      </div>
     </div>
   </main>
 
