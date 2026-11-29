@@ -919,3 +919,167 @@ select:focus, input:focus { outline: none; border-color: var(--primary); }
   gap: 4px;
 }
 .tg-steps strong { color: var(--text); }
+
+/* Daily Locked-In Bet Ticket Card (inside Phiếu Cược Hôm Nay) */
+.daily-ticket {
+  position: relative;
+  margin-bottom: 12px;
+  padding: 14px 15px;
+  border-radius: 12px;
+  background: linear-gradient(155deg, rgba(56, 189, 248, 0.14), rgba(15, 23, 42, 0.96) 62%);
+  border: 1.5px solid rgba(56, 189, 248, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.daily-ticket.settled-win {
+  background: linear-gradient(155deg, rgba(16, 185, 129, 0.16), rgba(15, 23, 42, 0.96) 62%);
+  border-color: rgba(16, 185, 129, 0.55);
+}
+.daily-ticket.settled-loss {
+  background: linear-gradient(155deg, rgba(248, 113, 113, 0.12), rgba(15, 23, 42, 0.96) 62%);
+  border-color: rgba(248, 113, 113, 0.42);
+}
+.ticket-add-btn {
+  width: 100%;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+.slip-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ticket-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+.ticket-kpi-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ticket-kpi-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.ticket-kpi-val {
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--text);
+}
+.ticket-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.ticket-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ticket-title {
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+.ticket-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+}
+.ticket-pill.win {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+.ticket-pill.loss {
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.4);
+  color: #fca5a5;
+}
+.ticket-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.ticket-summary strong { color: var(--text); }
+.ticket-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ticket-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+.ticket-chip.hit {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.65);
+}
+.ticket-chip.miss {
+  opacity: 0.65;
+  border-color: var(--border);
+}
+.ticket-chip-num {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--cyan);
+}
+.ticket-chip.hit .ticket-chip-num { color: #34d399; }
+.ticket-chip-pts {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(148, 163, 184, 0.14);
+}
+.ticket-chip-hit {
+  font-size: 0.76rem;
+  font-weight: 800;
+  color: #34d399;
+}
+.ticket-divider {
+  border-top: 1px dashed rgba(148, 163, 184, 0.28);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ticket-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.ticket-subrow strong { color: var(--text); }

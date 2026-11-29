@@ -8,10 +8,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261129-tgqr" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129-ticket1" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
-  <script src="/static/app.js?v=20261129-tgqr" defer></script>
+  <script src="/static/app.js?v=20261129-ticket1" defer></script>
 </head>
 <body>
   <div class="app-shell">
@@ -181,74 +181,78 @@
           </div>
         </div>
 
-        <!-- Right Column: Bet Slip & Plain-Vietnamese Odds Preview -->
+        <!-- Right Column: Today's Ticket & Bet Slip -->
         <div class="play-right">
           <div class="card sticky-card">
             <div class="card-header">
               <div>
-                <h2>Phiếu Cược Hôm Nay</h2>
-                <p class="muted">1 điểm = 23k · Trúng 1 nháy ăn 80k</p>
+                <h2 id="slip-card-title">Phiếu Cược Hôm Nay</h2>
+                <p id="slip-card-sub" class="muted">1 điểm = 23k · Trúng 1 nháy ăn 80k</p>
               </div>
-              <div style="display:flex;gap:6px;align-items:center;">
+              <div id="slip-draft-header-actions" style="display:flex;gap:6px;align-items:center;">
                 <span id="slip-count-badge" class="badge badge-cyan">0 số</span>
                 <button id="btn-clear-slip" class="mini-btn" title="Xóa hết phiếu">Xóa hết</button>
               </div>
             </div>
 
-            <div class="bulk-points-row">
-              <span class="small-label">Đặt nhanh điểm cho mỗi số:</span>
-              <div class="quick-pts">
-                <button class="mini-btn" data-default-pts="5">5đ</button>
-                <button class="mini-btn active" data-default-pts="10">10đ</button>
-                <button class="mini-btn" data-default-pts="20">20đ</button>
-                <button class="mini-btn" data-default-pts="50">50đ</button>
-                <button class="mini-btn" data-default-pts="100">100đ</button>
-              </div>
-            </div>
+            <!-- Locked-In Ticket for Today (front-and-center in Live Mode) -->
+            <div id="daily-ticket-card" class="daily-ticket hidden"></div>
 
-            <div id="bet-slip-list" class="slip-list">
-              <div class="empty-state">Bấm "✨ Lấy Gợi Ý" bên trái hoặc tự nhập số để lên phiếu cược.</div>
-            </div>
+            <button id="btn-toggle-composer" type="button" class="btn btn-outline btn-sm ticket-add-btn hidden">
+              ➕ Ghi thêm vé khác hôm nay
+            </button>
 
-            <!-- Plain Vietnamese Money & Odds Summary -->
-            <div class="quant-box">
-              <div class="quant-box-title">💡 Dự Tính Tiền &amp; Cơ Hội Thắng Hôm Nay</div>
-              <div class="quant-grid">
-                <div>
-                  <span class="q-label">Tổng tiền bỏ ra</span>
-                  <strong id="q-stake" class="q-val mono">0k</strong>
-                </div>
-                <div>
-                  <span class="q-label">Cơ hội có số trúng</span>
-                  <strong id="q-hit-prob" class="q-val mono text-cyan">0%</strong>
-                </div>
-                <div>
-                  <span class="q-label">Cơ hội hôm nay có LÃI</span>
-                  <strong id="q-profit-prob" class="q-val mono text-emerald">0%</strong>
-                </div>
-                <div>
-                  <span class="q-label">Cần trúng để hòa / lãi</span>
-                  <strong id="q-breakeven" class="q-val mono">0 nháy</strong>
+            <!-- Draft Bet Slip Composer -->
+            <div id="slip-composer" class="slip-composer">
+              <div class="bulk-points-row">
+                <span class="small-label">Đặt nhanh điểm cho mỗi số:</span>
+                <div class="quick-pts">
+                  <button class="mini-btn" data-default-pts="5">5đ</button>
+                  <button class="mini-btn active" data-default-pts="10">10đ</button>
+                  <button class="mini-btn" data-default-pts="20">20đ</button>
+                  <button class="mini-btn" data-default-pts="50">50đ</button>
+                  <button class="mini-btn" data-default-pts="100">100đ</button>
                 </div>
               </div>
-              <div class="ev-note">
-                Trung bình lâu dài theo luật 23 ăn 80: <strong id="q-ev" class="mono text-danger">0k</strong> (-6,09% trên tổng cược).
+
+              <div id="bet-slip-list" class="slip-list">
+                <div class="empty-state">Bấm "✨ Lấy Gợi Ý" bên trái hoặc tự nhập số để lên phiếu cược.</div>
               </div>
-            </div>
 
-            <div class="slip-actions">
-              <button id="btn-submit-bet" class="btn btn-primary btn-lg" disabled>
-                🚀 Đặt Cược &amp; Quay Kết Quả
-              </button>
-              <button id="btn-skip-day" class="btn btn-ghost">
-                ⏭ Bỏ qua ngày này (không đánh)
-              </button>
-            </div>
+              <!-- Plain Vietnamese Money & Odds Summary -->
+              <div class="quant-box">
+                <div class="quant-box-title">💡 Dự Tính Tiền &amp; Cơ Hội Thắng Hôm Nay</div>
+                <div class="quant-grid">
+                  <div>
+                    <span class="q-label">Tổng tiền bỏ ra</span>
+                    <strong id="q-stake" class="q-val mono">0k</strong>
+                  </div>
+                  <div>
+                    <span class="q-label">Cơ hội có số trúng</span>
+                    <strong id="q-hit-prob" class="q-val mono text-cyan">0%</strong>
+                  </div>
+                  <div>
+                    <span class="q-label">Cơ hội hôm nay có LÃI</span>
+                    <strong id="q-profit-prob" class="q-val mono text-emerald">0%</strong>
+                  </div>
+                  <div>
+                    <span class="q-label">Cần trúng để hòa / lãi</span>
+                    <strong id="q-breakeven" class="q-val mono">0 nháy</strong>
+                  </div>
+                </div>
+                <div class="ev-note">
+                  Trung bình lâu dài theo luật 23 ăn 80: <strong id="q-ev" class="mono text-danger">0k</strong> (-6,09% trên tổng cược).
+                </div>
+              </div>
 
-            <!-- Pending Live Bets (shown only in Live Mode) -->
-            <div id="pending-live-section" class="pending-box hidden">
-              <div class="quant-box-title">⏳ Vé Đang Chờ Kết Quả Mở Thưởng</div>
-              <div id="pending-live-list"></div>
+              <div class="slip-actions">
+                <button id="btn-submit-bet" class="btn btn-primary btn-lg" disabled>
+                  🚀 Đặt Cược &amp; Quay Kết Quả
+                </button>
+                <button id="btn-skip-day" class="btn btn-ghost">
+                  ⏭ Bỏ qua ngày này (không đánh)
+                </button>
+              </div>
             </div>
           </div>
         </div>

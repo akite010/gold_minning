@@ -54,6 +54,7 @@ const state = {
   authRequired: false,
   currentUser: null,
   telegramBot: null,
+  composerExpanded: false,
   lastCreatedCredsText: "",
   playerId: null,
   players: [],
@@ -558,6 +559,12 @@ function bindEvents() {
     }
   });
 
+  // Toggle draft composer when today's ticket is already locked in
+  document.getElementById("btn-toggle-composer").addEventListener("click", () => {
+    state.composerExpanded = true;
+    syncSlipComposerVisibility();
+  });
+
   // Backtest, Strategy Advisor & Simulator buttons
   document.getElementById("btn-run-advisor").addEventListener("click", loadStrategyAdvisor);
   document.getElementById("adv-risk").addEventListener("change", loadStrategyAdvisor);
@@ -593,10 +600,14 @@ function updateModeUI() {
   document.getElementById("btn-new-replay").classList.toggle("hidden", !isReplay);
   document.getElementById("btn-reset-live").classList.toggle("hidden", isReplay);
   document.getElementById("btn-skip-day").classList.toggle("hidden", !isReplay);
-  document.getElementById("pending-live-section").classList.toggle("hidden", isReplay);
   document.getElementById("btn-submit-bet").textContent = isReplay
     ? "🚀 Đặt Cược & Quay Kết Quả"
     : "📡 Chốt Vé Kỳ Tiếp Theo";
+  if (isReplay) {
+    const ticketEl = document.getElementById("daily-ticket-card");
+    if (ticketEl) ticketEl.classList.add("hidden");
+  }
+  syncSlipComposerVisibility();
 }
 
 function renderPlayerSelect() {
@@ -1048,7 +1059,8 @@ async function loadState(refreshRecommendations = false) {
   renderPendingLiveBets();
   renderFinanceTab();
   if (refreshRecommendations) {
-    await fetchRecommendations(true);
+    const hasTodayTicket = Boolean(getTodayTicketContext());
+    await fetchRecommendations(!hasTodayTicket);
   } else {
     renderSlip();
   }
@@ -1225,6 +1237,10 @@ function renderSlip() {
   badge.textContent = `${entries.length} số`;
   const sessionInactive = state.mode === "replay" && state.data?.session?.status !== "active";
   submitBtn.disabled = entries.length === 0 || sessionInactive;
+  if (entries.length > 0) {
+    state.composerExpanded = true;
+  }
+  syncSlipComposerVisibility();
 
   if (entries.length === 0) {
     listEl.innerHTML = `<div class="empty-state">Chưa có số nào trong phiếu. Bấm "✨ Lấy Gợi Ý" hoặc tự thêm số.</div>`;
@@ -1323,10 +1339,11 @@ async function submitBet() {
       state.data.financial = res.financial;
       state.data.player = res.player;
       state.slip.clear();
+      state.composerExpanded = false;
       renderPlayKPIs();
       renderRecommendations();
-      renderSlip();
       renderPendingLiveBets();
+      renderSlip();
       showToast(`Đã chốt vé cho ngày ${res.bet.draw_date} (${fmtVND(res.bet.total_stake)})!`);
     }
   } catch (err) {
@@ -1435,30 +1452,175 @@ function renderPrizeBoard(draw, matchedSet = new Set()) {
     .join("");
 }
 
+function getTodayVnDateStr() {
+  const now = new Date();
+  const vnMs = now.getTime() + 7 * 3600 * 1000;
+  return new Date(vnMs).toISOString().slice(0, 10);
+}
+
+function getTodayTicketContext() {
+  if (state.mode !== "live" || !state.data?.financial) return null;
+  const fin = state.data.financial;
+  const pending = fin.pending_bets || [];
+  if (pending.length > 0) {
+    const targetDate = state.data.target_draw_date || pending[0].draw_date;
+    const sameDay = pending.filter((b) => b.draw_date === targetDate);
+    const bets = sameDay.length > 0 ? sameDay : pending;
+    return { kind: "pending", drawDate: bets[0].draw_date, bets };
+  }
+  const todayVn = getTodayVnDateStr();
+  const settledToday = (fin.history || []).filter((b) => b.draw_date === todayVn);
+  if (settledToday.length > 0) {
+    return { kind: "settled", drawDate: todayVn, bets: settledToday };
+  }
+  return null;
+}
+
+function syncSlipComposerVisibility() {
+  const composer = document.getElementById("slip-composer");
+  const toggleBtn = document.getElementById("btn-toggle-composer");
+  const draftHeaderActions = document.getElementById("slip-draft-header-actions");
+  if (!composer || !toggleBtn) return;
+
+  const ticket = getTodayTicketContext();
+  const hasTicket = Boolean(ticket);
+  const showComposer = !hasTicket || state.composerExpanded || state.slip.size > 0;
+
+  composer.classList.toggle("hidden", !showComposer);
+  toggleBtn.classList.toggle("hidden", !(hasTicket && !showComposer));
+  if (draftHeaderActions) {
+    draftHeaderActions.classList.toggle("hidden", hasTicket && !showComposer);
+  }
+}
+
 function renderPendingLiveBets() {
-  const wrap = document.getElementById("pending-live-list");
-  const pending = state.data?.financial?.pending_bets || [];
-  if (!pending.length) {
-    wrap.innerHTML = `<div class="muted">Chưa có vé nào đang chờ kết quả.</div>`;
+  const card = document.getElementById("daily-ticket-card");
+  if (!card) return;
+
+  const ticket = getTodayTicketContext();
+  if (!ticket) {
+    card.classList.add("hidden");
+    card.classList.remove("settled-win", "settled-loss");
+    card.innerHTML = "";
+    syncSlipComposerVisibility();
     return;
   }
-  wrap.innerHTML = pending
-    .map((b) => {
-      const nums = b.items.map((it) => `${it.label}(${it.points}đ)`).join(", ");
+
+  const { kind, drawDate, bets } = ticket;
+  const byNum = new Map();
+  let totalPoints = 0;
+  let totalStake = 0;
+  let totalPayout = 0;
+  let totalNet = 0;
+
+  bets.forEach((b) => {
+    totalPoints += Number(b.total_points || 0);
+    totalStake += Number(b.total_stake || 0);
+    totalPayout += Number(b.total_payout || 0);
+    totalNet += Number(b.net_pnl || 0);
+    (b.items || []).forEach((it) => {
+      const lbl = it.label || pad2(it.number);
+      const prev = byNum.get(lbl) || { label: lbl, points: 0, hits: 0 };
+      prev.points += Number(it.points || 0);
+      prev.hits += Number(it.hits || 0);
+      byNum.set(lbl, prev);
+    });
+  });
+
+  const sortedNums = Array.from(byNum.values()).sort((a, b) => a.label.localeCompare(b.label));
+  card.classList.remove("hidden", "settled-win", "settled-loss");
+
+  let pillHtml = `<span class="ticket-pill">⏳ Chờ mở thưởng 18:30</span>`;
+  let kpiExtra = "";
+  if (kind === "settled") {
+    const isWin = totalNet > 0;
+    card.classList.add(isWin ? "settled-win" : "settled-loss");
+    pillHtml = isWin
+      ? `<span class="ticket-pill win">🎉 Trúng ${fmtSignedVND(totalNet)}</span>`
+      : `<span class="ticket-pill loss">📉 Đã đối chiếu ${fmtSignedVND(totalNet)}</span>`;
+    kpiExtra = `
+      <div class="ticket-kpi-item">
+        <span class="ticket-kpi-label">Tiền ăn về</span>
+        <span class="ticket-kpi-val mono text-emerald">${fmtVND(totalPayout)}</span>
+      </div>
+      <div class="ticket-kpi-item">
+        <span class="ticket-kpi-label">Lãi / Lỗ hôm nay</span>
+        <span class="ticket-kpi-val mono ${isWin ? "text-emerald" : "text-danger"}">${fmtSignedVND(totalNet)}</span>
+      </div>
+    `;
+  }
+
+  const chipsHtml = sortedNums
+    .map((n) => {
+      const cls =
+        kind === "settled"
+          ? n.hits > 0
+            ? "ticket-chip hit"
+            : "ticket-chip miss"
+          : "ticket-chip";
+      const hitTag =
+        kind === "settled" && n.hits > 0
+          ? `<span class="ticket-chip-hit">✓ x${n.hits}</span>`
+          : "";
       return `
-        <div class="pending-item">
-          <div>
-            <strong>${esc(b.draw_date)}</strong> · <span class="mono">${esc(nums)}</span>
-            <div class="muted mono">Tiền cược: ${fmtVND(b.total_stake)}</div>
-          </div>
-          <button class="btn btn-ghost btn-sm" data-cancel-live="${b.id}">Hủy vé</button>
+        <div class="${cls}">
+          <span class="ticket-chip-num">${esc(n.label)}</span>
+          <span class="ticket-chip-pts">${n.points}đ</span>
+          ${hitTag}
         </div>
       `;
     })
     .join("");
 
-  wrap.querySelectorAll("[data-cancel-live]").forEach((btn) => {
+  const rowsHtml = bets
+    .map((b) => {
+      const nums = (b.items || []).map((it) => `${it.label}(${it.points}đ)`).join(", ");
+      const timePart = (b.created_at || "").slice(11, 16);
+      const cancelBtn =
+        kind === "pending"
+          ? `<button class="btn btn-danger-ghost btn-sm" data-cancel-live="${b.id}">✕ Hủy vé</button>`
+          : `<span class="mono">${fmtSignedVND(b.net_pnl)}</span>`;
+      return `
+        <div class="ticket-subrow">
+          <div>
+            <strong>Vé #${b.id}</strong>${timePart ? ` · ${esc(timePart)}` : ""} ·
+            <span class="mono">${esc(nums)}</span>
+            <span class="muted"> (${fmtVND(b.total_stake)})</span>
+          </div>
+          ${cancelBtn}
+        </div>
+      `;
+    })
+    .join("");
+
+  card.innerHTML = `
+    <div class="ticket-head">
+      <div class="ticket-title-group">
+        <span class="ticket-title">🎫 Vé Đã Chốt · ${esc(drawDate)}</span>
+        ${pillHtml}
+      </div>
+    </div>
+
+    <div class="ticket-kpi-strip">
+      <div class="ticket-kpi-item">
+        <span class="ticket-kpi-label">Tổng số điểm đã ghi</span>
+        <span class="ticket-kpi-val mono text-cyan">${totalPoints} điểm (${sortedNums.length} số)</span>
+      </div>
+      <div class="ticket-kpi-item">
+        <span class="ticket-kpi-label">Tổng tiền cược</span>
+        <span class="ticket-kpi-val mono">${fmtVND(totalStake)}</span>
+      </div>
+      ${kpiExtra}
+    </div>
+
+    <div class="ticket-chips">${chipsHtml}</div>
+
+    <div class="ticket-divider">${rowsHtml}</div>
+  `;
+
+  card.querySelectorAll("[data-cancel-live]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      if (!confirm("Hủy vé này và hoàn tiền cược lại vào ví?")) return;
       try {
         await api("/api/live/cancel", {
           method: "POST",
@@ -1471,6 +1633,8 @@ function renderPendingLiveBets() {
       }
     });
   });
+
+  syncSlipComposerVisibility();
 }
 
 // ---------------- Tab 2: Finance & Leaderboard ----------------
