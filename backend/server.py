@@ -1,10 +1,11 @@
-"""Starlette Web Backend, Telegram Bot Host, Google Drive Sync & Daily 18:35 Scheduler."""
+"""Starlette Web Backend, Closed Admin Auth, Telegram Bot Host, Drive Sync & Daily Scheduler."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import hmac
 import os
 import threading
 import time
@@ -13,9 +14,9 @@ from typing import Any
 from dotenv import load_dotenv
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
-from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -32,6 +33,13 @@ from .config import (
 from .data_sync import load_local_history, sync_history
 from .drive_sync import DriveSyncManager
 from .game_db import GameDB
+from .security import (
+    RateLimiter,
+    SESSION_COOKIE_NAME,
+    SessionManager,
+    apply_security_headers,
+    get_client_ip,
+)
 from .stats_engine import (
     HOUSE_EDGE_PCT,
     P_HIT_DAY,
@@ -52,15 +60,27 @@ load_dotenv(ROOT_DIR / ".env")
 VN_TZ = timezone(timedelta(hours=7))
 CODE_VERSION = compute_code_version()
 
+PUBLIC_STATIC_PATHS = {
+    "/static/app_icon.png",
+    "/static/app_icon.ico",
+}
+
 
 class AppContext:
-    def __init__(self, db: GameDB | None = None, drive: DriveSyncManager | None = None):
+    def __init__(
+        self,
+        db: GameDB | None = None,
+        drive: DriveSyncManager | None = None,
+        auth_required: bool = False,
+    ):
         self.drive = drive or DriveSyncManager()
         self.db = db or GameDB()
+        self.auth_required = auth_required
         self.history_payload: dict[str, Any] = load_local_history()
         self.draws: list[dict[str, Any]] = self.history_payload.get("draws", [])
         self.draws_by_date: dict[str, dict[str, Any]] = {d["date"]: d for d in self.draws}
         self.last_settled_count: int = 0
+        self.last_sync_monotonic: float = 0.0
         self.bot: TelegramBotService | None = None
 
     def refresh_data_with_events(self, online: bool = True) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -92,12 +112,11 @@ class AppContext:
             "first_date": self.draws[0]["date"] if self.draws else None,
             "last_date": self.draws[-1]["date"] if self.draws else None,
             "updated_at": self.history_payload.get("updated_at"),
-            "sources": self.history_payload.get("sources", []),
             "online_synced": self.history_payload.get("online_synced", False),
-            "sync_errors": self.history_payload.get("sync_errors", []),
             "next_live_date": self.next_live_date(),
             "auto_settled_live_bets": self.last_settled_count,
             "is_local_mode": "PORT" not in os.environ,
+            "auth_required": self.auth_required,
             "drive": self.drive.status(),
             "telegram": self.bot.status() if self.bot else {"enabled": False, "mode": "disabled"},
             "rules": {
@@ -111,15 +130,143 @@ class AppContext:
         }
 
 
+def _detect_auth_required() -> bool:
+    """Fail-closed on Cloud (PORT in env) or whenever ADMIN_PASSWORD / REQUIRE_AUTH is set."""
+    if "PORT" in os.environ:
+        return True
+    if os.environ.get("REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    if os.environ.get("ADMIN_PASSWORD", "").strip():
+        return True
+    return False
+
+
 def create_app(
     db: GameDB | None = None,
     drive: DriveSyncManager | None = None,
     auto_sync_on_startup: bool = True,
     enable_telegram: bool = True,
+    require_auth: bool | None = None,
 ) -> Starlette:
-    ctx = AppContext(db=db, drive=drive)
+    auth_required = _detect_auth_required() if require_auth is None else bool(require_auth)
+    ctx = AppContext(db=db, drive=drive, auth_required=auth_required)
+    sessions = SessionManager()
+    limiter = RateLimiter()
     if enable_telegram:
         ctx.bot = TelegramBotService(ctx)
+
+    def _bootstrap_admin_if_configured() -> None:
+        admin_pw = os.environ.get("ADMIN_PASSWORD", "").strip()
+        if not admin_pw:
+            return
+        admin_user = os.environ.get("ADMIN_USERNAME", "admin").strip() or "admin"
+        try:
+            ctx.db.ensure_admin_account(admin_user, admin_pw)
+        except Exception as exc:
+            print(f"[WARN] Không thể khởi tạo tài khoản quản trị ({admin_user}): {exc}")
+
+    def _resolve_session_user(request: Request) -> dict[str, Any] | None:
+        raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+        parsed = sessions.verify_token(raw_token)
+        if not parsed:
+            return None
+        rec = ctx.db.get_player_auth_record(parsed["uid"])
+        if not rec:
+            return None
+        player, pw_fp = rec
+        if not player.get("is_active", True):
+            return None
+        if not hmac.compare_digest(pw_fp, parsed["pwv"]):
+            return None
+        return player
+
+    def _resolve_active_player(request: Request, requested_player_id: int | None = None) -> dict[str, Any]:
+        """When auth is active, ALWAYS use the authenticated user (prevents IDOR)."""
+        user = getattr(request.state, "user", None)
+        if auth_required:
+            if user is None:
+                raise PermissionError("Vui lòng đăng nhập để tiếp tục.")
+            return user
+        if requested_player_id is not None:
+            found = ctx.db.get_player(int(requested_player_id))
+            if found:
+                return found
+        return ctx.db.ensure_default_player()
+
+    def _require_admin(request: Request) -> JSONResponse | None:
+        if not auth_required:
+            return None
+        user = getattr(request.state, "user", None)
+        if user is None:
+            return JSONResponse({"error": "Vui lòng đăng nhập để tiếp tục."}, status_code=401)
+        if not user.get("is_admin"):
+            return JSONResponse(
+                {"error": "Chỉ quản trị viên mới có quyền thực hiện thao tác này."},
+                status_code=403,
+            )
+        return None
+
+    class SecurityGateMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            path = request.url.path
+            method = request.method.upper()
+            ip = get_client_ip(request)
+
+            # 1. Rate limiting
+            if path == "/api/auth/login" and method == "POST":
+                ok, retry = limiter.allow("login", ip, limit=8, window_seconds=300)
+                if not ok:
+                    resp = JSONResponse(
+                        {"error": f"Bạn thử đăng nhập quá nhiều lần. Vui lòng chờ {retry} giây rồi thử lại."},
+                        status_code=429,
+                    )
+                    resp.headers["Retry-After"] = str(retry)
+                    return apply_security_headers(resp, request)
+            elif path in ("/api/sync", "/api/montecarlo", "/api/backtest", "/api/drive/backup") and method == "POST":
+                ok, retry = limiter.allow("heavy", ip, limit=15, window_seconds=60)
+                if not ok:
+                    resp = JSONResponse(
+                        {"error": f"Thao tác quá nhanh. Vui lòng chờ {retry} giây rồi thử lại."},
+                        status_code=429,
+                    )
+                    resp.headers["Retry-After"] = str(retry)
+                    return apply_security_headers(resp, request)
+            elif path.startswith("/api/"):
+                ok, retry = limiter.allow("api", ip, limit=180, window_seconds=60)
+                if not ok:
+                    resp = JSONResponse(
+                        {"error": "Quá nhiều yêu cầu trong thời gian ngắn. Vui lòng thử lại sau ít giây."},
+                        status_code=429,
+                    )
+                    resp.headers["Retry-After"] = str(retry)
+                    return apply_security_headers(resp, request)
+
+            # 2. Resolve authenticated user from signed HttpOnly cookie
+            user = _resolve_session_user(request)
+            request.state.user = user
+
+            # 3. Strict private-web gate when auth_required is active
+            if auth_required and user is None:
+                is_public = (
+                    (path in ("/", "/login") and method == "GET")
+                    or (path == "/api/health" and method == "GET")
+                    or (path == "/api/auth/me" and method == "GET")
+                    or (path in ("/api/auth/login", "/api/auth/logout") and method == "POST")
+                    or (path.startswith("/telegram/webhook/") and method == "POST")
+                    or (path in PUBLIC_STATIC_PATHS and method == "GET")
+                )
+                if not is_public:
+                    if path.startswith("/api/") or path.startswith("/static/"):
+                        resp = JSONResponse(
+                            {"error": "Vui lòng đăng nhập để truy cập hệ thống."},
+                            status_code=401,
+                        )
+                    else:
+                        resp = RedirectResponse(url="/login", status_code=302)
+                    return apply_security_headers(resp, request)
+
+            response = await call_next(request)
+            return apply_security_headers(response, request)
 
     async def _daily_draw_scheduler() -> None:
         """Auto-sync XSMB, settle live bets, notify Telegram & backup Drive at 18:35 VN."""
@@ -149,8 +296,6 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: Starlette):
         if ctx.drive.enabled:
-            # On Cloud (ephemeral disk), ALWAYS restore authoritative DB from Google Drive
-            # because GameDB() creates an empty schema file during import before lifespan runs.
             force_restore = "PORT" in os.environ
             res = await asyncio.to_thread(ctx.drive.restore_from_drive, force_restore)
             if "game.db" in res.get("restored", []):
@@ -160,7 +305,9 @@ def create_app(
                 ctx.draws = ctx.history_payload.get("draws", [])
                 ctx.draws_by_date = {d["date"]: d for d in ctx.draws}
 
-        ctx.db.ensure_default_player()
+        _bootstrap_admin_if_configured()
+        if not auth_required:
+            ctx.db.ensure_default_player()
 
         if auto_sync_on_startup:
             _, startup_events = await asyncio.to_thread(ctx.refresh_data_with_events, True)
@@ -191,13 +338,70 @@ def create_app(
                 ctx.drive.backup_to_drive()
 
     # ---------------- Route Handlers ----------------
-    async def index(_request: Request):
+    async def index(request: Request):
+        if auth_required and getattr(request.state, "user", None) is None:
+            return FileResponse(STATIC_DIR / "login.html")
         return FileResponse(STATIC_DIR / "index.html")
 
-    async def health(_request: Request):
-        return JSONResponse({"status": "ok", "code_version": CODE_VERSION, "meta": ctx.meta()})
+    async def login_page(request: Request):
+        if not auth_required or getattr(request.state, "user", None) is not None:
+            return RedirectResponse(url="/", status_code=302)
+        return FileResponse(STATIC_DIR / "login.html")
 
-    async def api_sync(_request: Request):
+    async def health(request: Request):
+        # On Cloud / auth mode, expose ONLY minimal status for uptime pingers (zero internal leakage)
+        if auth_required and "PORT" in os.environ:
+            return JSONResponse({"status": "ok"})
+        # Local desktop launcher (app.py) checks `rules` and `code_version` on localhost
+        client_host = request.client.host if request.client else ""
+        if "PORT" not in os.environ and client_host in ("127.0.0.1", "::1", "localhost", "testclient"):
+            return JSONResponse({"status": "ok", "code_version": CODE_VERSION, "meta": ctx.meta()})
+        return JSONResponse({"status": "ok"})
+
+    async def api_auth_me(request: Request):
+        user = getattr(request.state, "user", None)
+        if not auth_required and user is None:
+            user = ctx.db.ensure_default_player()
+        return JSONResponse({
+            "authenticated": bool(user) if auth_required else True,
+            "require_auth": auth_required,
+            "user": user,
+            "admin_configured": bool(os.environ.get("ADMIN_PASSWORD", "").strip()),
+        })
+
+    async def api_auth_login(request: Request):
+        try:
+            body = await request.json()
+            player = ctx.db.authenticate_player(
+                username=str(body.get("name", "")),
+                password=str(body.get("password", "")),
+            )
+            rec = ctx.db.get_player_auth_record(player["id"])
+            if not rec:
+                return JSONResponse({"error": "Sai tên tài khoản hoặc mật khẩu."}, status_code=401)
+            _, pw_fp = rec
+            resp = JSONResponse({"player": player})
+            sessions.set_cookie(resp, request, player_id=player["id"], pw_fingerprint=pw_fp)
+            return resp
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=401)
+
+    async def api_auth_logout(request: Request):
+        resp = JSONResponse({"ok": True})
+        sessions.clear_cookie(resp, request)
+        return resp
+
+    async def api_sync(request: Request):
+        user = getattr(request.state, "user", None)
+        is_admin = (not auth_required) or bool(user and user.get("is_admin"))
+        now = time.monotonic()
+        if auth_required and not is_admin and (now - ctx.last_sync_monotonic) < 30.0:
+            wait_s = max(1, int(30.0 - (now - ctx.last_sync_monotonic)))
+            return JSONResponse(
+                {"error": f"Dữ liệu vừa được cập nhật. Vui lòng thử lại sau {wait_s} giây."},
+                status_code=429,
+            )
+        ctx.last_sync_monotonic = now
         meta, events = await asyncio.to_thread(ctx.refresh_data_with_events, True)
         if ctx.bot and ctx.bot.app is not None and events:
             await ctx.bot.notify_settled_events(events, latest_draw=None)
@@ -206,32 +410,55 @@ def create_app(
             meta = ctx.meta()
         return JSONResponse({"status": "ok", "meta": meta})
 
-    async def api_drive_backup(_request: Request):
+    async def api_drive_backup(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         res = await asyncio.to_thread(ctx.drive.backup_to_drive)
         return JSONResponse(res)
 
     async def telegram_webhook(request: Request):
         secret = request.path_params.get("secret", "")
-        if not ctx.bot or not ctx.bot.enabled or secret != ctx.bot.webhook_secret:
+        if not ctx.bot or not ctx.bot.enabled or not ctx.bot.webhook_secret:
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        if not hmac.compare_digest(secret, ctx.bot.webhook_secret):
+            return JSONResponse({"error": "Forbidden"}, status_code=403)
+        header_token = request.headers.get("x-telegram-bot-api-secret-token", "")
+        if header_token and not hmac.compare_digest(header_token, ctx.bot.webhook_secret):
             return JSONResponse({"error": "Forbidden"}, status_code=403)
         payload = await request.json()
         await ctx.bot.process_webhook_update(payload)
         return JSONResponse({"ok": True})
 
-    async def api_list_players(_request: Request):
+    async def api_list_players(request: Request):
+        if auth_required:
+            user = getattr(request.state, "user", None)
+            if user and user.get("is_admin"):
+                return JSONResponse({"players": ctx.db.list_players(), "is_admin": True})
+            return JSONResponse({"players": [user] if user else [], "is_admin": False})
         ctx.db.ensure_default_player()
-        return JSONResponse({"players": ctx.db.list_players()})
+        return JSONResponse({"players": ctx.db.list_players(), "is_admin": True})
 
     async def api_create_player(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         try:
             body = await request.json()
             name = str(body.get("name", "")).strip()
             init_bal = int(body.get("initial_balance", DEFAULT_INITIAL_BALANCE))
-            password = body.get("password")
+            password = str(body.get("password") or "").strip()
+            if auth_required and len(password) < 6:
+                return JSONResponse(
+                    {"error": "Bắt buộc đặt mật khẩu tối thiểu 6 ký tự cho tài khoản mới."},
+                    status_code=400,
+                )
             player = ctx.db.create_player(
                 name,
                 init_bal,
-                password=str(password) if password else None,
+                password=password if password else None,
+                allow_existing=not auth_required,
+                is_admin=False,
             )
             ctx.drive.backup_async()
             return JSONResponse({"player": player, "players": ctx.db.list_players()})
@@ -241,6 +468,12 @@ def create_app(
     async def api_set_player_password(request: Request):
         try:
             player_id = int(request.path_params["player_id"])
+            user = getattr(request.state, "user", None)
+            if auth_required:
+                if user is None:
+                    return JSONResponse({"error": "Vui lòng đăng nhập."}, status_code=401)
+                if player_id != user["id"] and not user.get("is_admin"):
+                    return JSONResponse({"error": "Bạn chỉ có thể đổi mật khẩu của chính mình."}, status_code=403)
             body = await request.json()
             new_pw = str(body.get("new_password", ""))
             cur_pw = body.get("current_password")
@@ -250,24 +483,73 @@ def create_app(
                 current_password=str(cur_pw) if cur_pw else None,
             )
             ctx.drive.backup_async()
+            players_payload = (
+                ctx.db.list_players()
+                if (not auth_required or (user and user.get("is_admin")))
+                else [player]
+            )
+            resp = JSONResponse({"player": player, "players": players_payload})
+            # Refresh current browser cookie so user stays signed in while old sessions expire
+            if auth_required and user and player_id == user["id"]:
+                rec = ctx.db.get_player_auth_record(player_id)
+                if rec:
+                    sessions.set_cookie(resp, request, player_id=player_id, pw_fingerprint=rec[1])
+            return resp
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_admin_reset_password(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        try:
+            player_id = int(request.path_params["player_id"])
+            body = await request.json()
+            new_pw = str(body.get("new_password", ""))
+            player = ctx.db.admin_reset_password(player_id=player_id, new_password=new_pw)
+            ctx.drive.backup_async()
+            resp = JSONResponse({"player": player, "players": ctx.db.list_players()})
+            user = getattr(request.state, "user", None)
+            if auth_required and user and player_id == user["id"]:
+                rec = ctx.db.get_player_auth_record(player_id)
+                if rec:
+                    sessions.set_cookie(resp, request, player_id=player_id, pw_fingerprint=rec[1])
+            return resp
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def api_admin_toggle_active(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
+        try:
+            player_id = int(request.path_params["player_id"])
+            user = getattr(request.state, "user", None)
+            if auth_required and user and player_id == user["id"]:
+                return JSONResponse(
+                    {"error": "Không thể tự khóa tài khoản quản trị đang đăng nhập."},
+                    status_code=400,
+                )
+            body = await request.json()
+            is_active = bool(body.get("is_active", True))
+            player = ctx.db.set_player_active(player_id=player_id, is_active=is_active)
+            ctx.drive.backup_async()
             return JSONResponse({"player": player, "players": ctx.db.list_players()})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-    async def api_auth_login(request: Request):
-        try:
-            body = await request.json()
-            player = ctx.db.authenticate_player(
-                username=str(body.get("name", "")),
-                password=str(body.get("password", "")),
-            )
-            return JSONResponse({"player": player})
-        except Exception as exc:
-            return JSONResponse({"error": str(exc)}, status_code=401)
-
     async def api_delete_player(request: Request):
+        denied = _require_admin(request)
+        if denied:
+            return denied
         try:
             player_id = int(request.path_params["player_id"])
+            user = getattr(request.state, "user", None)
+            if auth_required and user and player_id == user["id"]:
+                return JSONResponse(
+                    {"error": "Không thể tự xóa tài khoản quản trị đang đăng nhập."},
+                    status_code=400,
+                )
             res = ctx.db.delete_player(player_id)
             ctx.drive.backup_async()
             return JSONResponse(res)
@@ -282,11 +564,9 @@ def create_app(
             player_id_param = request.query_params.get("player_id")
             visible_draws = ctx.draws
             if mode == "replay" and len(ctx.draws) >= 35:
-                player = (
-                    ctx.db.get_player(int(player_id_param))
-                    if player_id_param
-                    else ctx.db.ensure_default_player()
-                ) or ctx.db.ensure_default_player()
+                player = _resolve_active_player(
+                    request, int(player_id_param) if player_id_param else None
+                )
                 sess = ctx.db.get_or_create_active_replay(player["id"], len(ctx.draws))
                 visible_draws = ctx.draws[: int(sess["current_index"])]
             return JSONResponse(recommend_numbers(visible_draws, count=count, method=method))
@@ -298,11 +578,9 @@ def create_app(
             body = await request.json() if await request.body() else {}
             mode = str(body.get("mode", "live"))
             player_id = body.get("player_id")
-            player = (
-                ctx.db.get_player(int(player_id))
-                if player_id is not None
-                else ctx.db.ensure_default_player()
-            ) or ctx.db.ensure_default_player()
+            player = _resolve_active_player(
+                request, int(player_id) if player_id is not None else None
+            )
 
             visible_draws = ctx.draws
             default_bal = int(player["live_balance"])
@@ -339,11 +617,9 @@ def create_app(
 
             visible_draws = ctx.draws
             if mode == "replay" and len(ctx.draws) >= 35:
-                player = (
-                    ctx.db.get_player(int(player_id))
-                    if player_id is not None
-                    else ctx.db.ensure_default_player()
-                ) or ctx.db.ensure_default_player()
+                player = _resolve_active_player(
+                    request, int(player_id) if player_id is not None else None
+                )
                 sess = ctx.db.get_or_create_active_replay(player["id"], len(ctx.draws))
                 visible_draws = ctx.draws[: int(sess["current_index"])]
 
@@ -360,9 +636,16 @@ def create_app(
     async def api_reset_live(request: Request):
         try:
             player_id = int(request.path_params["player_id"])
+            user = getattr(request.state, "user", None)
+            if auth_required:
+                if user is None:
+                    return JSONResponse({"error": "Vui lòng đăng nhập."}, status_code=401)
+                if player_id != user["id"] and not user.get("is_admin"):
+                    return JSONResponse({"error": "Bạn chỉ có thể đặt lại ví của chính mình."}, status_code=403)
             body = await request.json() if await request.body() else {}
             init_bal = int(body.get("initial_balance", DEFAULT_INITIAL_BALANCE))
             player = ctx.db.reset_live_wallet(player_id, init_bal)
+            ctx.drive.backup_async()
             return JSONResponse({"player": player})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -374,12 +657,9 @@ def create_app(
                 mode = "replay"
 
             player_id_param = request.query_params.get("player_id")
-            if player_id_param:
-                player = ctx.db.get_player(int(player_id_param))
-                if not player:
-                    player = ctx.db.ensure_default_player()
-            else:
-                player = ctx.db.ensure_default_player()
+            player = _resolve_active_player(
+                request, int(player_id_param) if player_id_param else None
+            )
 
             draws = ctx.draws
             session = None
@@ -420,11 +700,14 @@ def create_app(
     async def api_replay_new(request: Request):
         try:
             body = await request.json()
-            player_id = int(body["player_id"])
+            requested_pid = body.get("player_id")
+            player = _resolve_active_player(
+                request, int(requested_pid) if requested_pid is not None else None
+            )
             start_index = body.get("start_index")
             initial_balance = body.get("initial_balance")
             sess = ctx.db.start_new_replay(
-                player_id=player_id,
+                player_id=player["id"],
                 total_draws=len(ctx.draws),
                 start_index=int(start_index) if start_index is not None else None,
                 initial_balance=int(initial_balance) if initial_balance is not None else None,
@@ -437,6 +720,14 @@ def create_app(
         try:
             body = await request.json()
             session_id = int(body["session_id"])
+            if auth_required:
+                user = getattr(request.state, "user", None)
+                existing_sess = ctx.db.get_replay_session(session_id)
+                if not existing_sess or not user or existing_sess["player_id"] != user["id"]:
+                    return JSONResponse(
+                        {"error": "Bạn không có quyền thao tác trên phiên chơi này."},
+                        status_code=403,
+                    )
             bets = body.get("bets", [])
             strategy_tag = str(body.get("strategy_tag", "manual"))
             skip_day = bool(body.get("skip_day", False))
@@ -473,7 +764,11 @@ def create_app(
     async def api_live_bet(request: Request):
         try:
             body = await request.json()
-            player_id = int(body["player_id"])
+            requested_pid = body.get("player_id")
+            player = _resolve_active_player(
+                request, int(requested_pid) if requested_pid is not None else None
+            )
+            player_id = player["id"]
             draw_date = str(body.get("draw_date") or ctx.next_live_date())
             bets = body.get("bets", [])
             strategy_tag = str(body.get("strategy_tag", "manual"))
@@ -485,22 +780,26 @@ def create_app(
                 strategy_tag=strategy_tag,
             )
             financial = ctx.db.get_financial_summary(player_id=player_id, mode="live")
-            player = ctx.db.get_player(player_id)
+            updated_player = ctx.db.get_player(player_id)
             ctx.drive.backup_async()
-            return JSONResponse({"bet": bet, "player": player, "financial": financial})
+            return JSONResponse({"bet": bet, "player": updated_player, "financial": financial})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
     async def api_live_cancel(request: Request):
         try:
             body = await request.json()
-            player_id = int(body["player_id"])
+            requested_pid = body.get("player_id")
+            player = _resolve_active_player(
+                request, int(requested_pid) if requested_pid is not None else None
+            )
+            player_id = player["id"]
             bet_id = int(body["bet_id"])
             res = ctx.db.cancel_live_bet(bet_id=bet_id, player_id=player_id)
             financial = ctx.db.get_financial_summary(player_id=player_id, mode="live")
-            player = ctx.db.get_player(player_id)
+            updated_player = ctx.db.get_player(player_id)
             ctx.drive.backup_async()
-            return JSONResponse({"result": res, "player": player, "financial": financial})
+            return JSONResponse({"result": res, "player": updated_player, "financial": financial})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -576,7 +875,11 @@ def create_app(
 
     routes = [
         Route("/", index, methods=["GET"]),
+        Route("/login", login_page, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
+        Route("/api/auth/me", api_auth_me, methods=["GET"]),
+        Route("/api/auth/login", api_auth_login, methods=["POST"]),
+        Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
         Route("/api/shutdown", api_shutdown, methods=["POST"]),
         Route("/api/sync", api_sync, methods=["POST"]),
         Route("/api/drive/backup", api_drive_backup, methods=["POST"]),
@@ -585,8 +888,9 @@ def create_app(
         Route("/api/players", api_create_player, methods=["POST"]),
         Route("/api/players/{player_id:int}", api_delete_player, methods=["DELETE"]),
         Route("/api/players/{player_id:int}/password", api_set_player_password, methods=["POST"]),
+        Route("/api/players/{player_id:int}/admin-reset-password", api_admin_reset_password, methods=["POST"]),
+        Route("/api/players/{player_id:int}/toggle-active", api_admin_toggle_active, methods=["POST"]),
         Route("/api/players/{player_id:int}/reset-live", api_reset_live, methods=["POST"]),
-        Route("/api/auth/login", api_auth_login, methods=["POST"]),
         Route("/api/recommend", api_recommend, methods=["GET"]),
         Route("/api/daily-budget-plan", api_daily_budget_plan, methods=["POST"]),
         Route("/api/strategy-advisor", api_strategy_advisor, methods=["POST"]),
@@ -607,14 +911,7 @@ def create_app(
     app = Starlette(
         routes=routes,
         lifespan=lifespan,
-        middleware=[
-            Middleware(
-                CORSMiddleware,
-                allow_origins=["*"],
-                allow_methods=["*"],
-                allow_headers=["*"],
-            )
-        ],
+        middleware=[Middleware(SecurityGateMiddleware)],
     )
     app.state.ctx = ctx
     return app

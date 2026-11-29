@@ -100,10 +100,7 @@ class TelegramBotService:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
         return InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton("🔑 Đăng Nhập", callback_data="auth:login"),
-                InlineKeyboardButton("🆕 Đăng Ký Mới", callback_data="auth:register"),
-            ]
+            [InlineKeyboardButton("🔑 Đăng Nhập", callback_data="auth:login")]
         ])
 
     def _auth_cancel_markup(self):
@@ -156,8 +153,8 @@ class TelegramBotService:
 
     def _login_prompt_text(self) -> str:
         return (
-            "🔒 <b>XSTK Lô Tô Lab · Luật 23 ăn 80</b>\n\n"
-            "Bấm <b>Đăng Nhập</b> để dùng đúng ví &amp; lịch sử của bạn, hoặc <b>Đăng Ký Mới</b>:"
+            "🔒 <b>XSTK Lô Tô Lab · Hệ Thống Riêng Tư</b>\n\n"
+            "Bấm <b>Đăng Nhập</b> bằng tài khoản do quản trị viên cấp để dùng ví &amp; lịch sử của bạn."
         )
 
     async def _try_delete_sensitive_msg(self, update: Any) -> None:
@@ -207,7 +204,11 @@ class TelegramBotService:
 
             if self.webhook_base:
                 wh_url = f"{self.webhook_base}/telegram/webhook/{self.webhook_secret}"
-                await self.app.bot.set_webhook(url=wh_url, drop_pending_updates=False)
+                await self.app.bot.set_webhook(
+                    url=wh_url,
+                    secret_token=self.webhook_secret,
+                    drop_pending_updates=False,
+                )
                 self.mode = "webhook"
             else:
                 await self.app.updater.start_polling(drop_pending_updates=True)
@@ -381,30 +382,16 @@ class TelegramBotService:
         chat_id = update.effective_chat.id
         if user is None or not self._is_allowed(user.id):
             return
-        args = context.args or []
         await self._try_delete_sensitive_msg(update)
-        if len(args) < 2:
-            self._flows[user.id] = {"action": "register", "step": "username"}
-            await self.app.bot.send_message(
-                chat_id=chat_id,
-                text="🆕 Nhập <b>tên tài khoản mới</b> bạn muốn đặt:",
-                parse_mode="HTML",
-                reply_markup=self._auth_cancel_markup(),
-            )
-            return
-        init_bal = DEFAULT_INITIAL_BALANCE
-        if len(args) >= 3 and args[-1].isdigit():
-            init_bal = int(args[-1]) * 1000
-            password, username = args[-2], " ".join(args[:-2]).strip()
-        else:
-            password, username = args[-1], " ".join(args[:-1]).strip()
-        try:
-            player = self.ctx.db.create_player(username, init_bal, password=password, allow_existing=False)
-            self.ctx.db.bind_telegram_session(user.id, player["id"])
-            self.ctx.drive.backup_async()
-            await self._send_dashboard(chat_id, player, banner="🎉 <b>Đăng ký thành công!</b>")
-        except Exception as exc:
-            await self.app.bot.send_message(chat_id=chat_id, text=f"⚠️ {exc}", reply_markup=self._auth_menu_markup())
+        await self.app.bot.send_message(
+            chat_id=chat_id,
+            text=(
+                "⛔ <b>Hệ thống không mở tự đăng ký.</b>\n"
+                "Vui lòng liên hệ quản trị viên để được cấp tài khoản, sau đó bấm <b>Đăng Nhập</b>."
+            ),
+            parse_mode="HTML",
+            reply_markup=self._auth_menu_markup(),
+        )
 
     async def _cmd_logout(self, update: Any, _context: Any) -> None:
         user = update.effective_user
@@ -749,11 +736,11 @@ class TelegramBotService:
             )
             return
         if data == "auth:register":
-            self._flows[user.id] = {"action": "register", "step": "username"}
             await q.message.reply_text(
-                "🆕 Nhập <b>tên tài khoản mới</b> bạn muốn đặt:",
+                "⛔ <b>Hệ thống không mở tự đăng ký.</b>\n"
+                "Vui lòng liên hệ quản trị viên để được cấp tài khoản.",
                 parse_mode="HTML",
-                reply_markup=self._auth_cancel_markup(),
+                reply_markup=self._auth_menu_markup(),
             )
             return
         if data == "auth:cancel":
@@ -828,5 +815,5 @@ class TelegramBotService:
             "enabled": self.enabled,
             "mode": self.mode,
             "webhook_configured": bool(self.webhook_base),
-            "last_error": self.last_error,
+            "has_error": bool(self.last_error),
         }

@@ -315,8 +315,7 @@ class DriveSyncManager:
     def status(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
-            "folder_id": self.folder_id if self.enabled else None,
             "last_backup_at": self.last_backup_at,
             "last_restore_at": self.last_restore_at,
-            "last_error": self.last_error,
+            "has_error": bool(self.last_error),
         }

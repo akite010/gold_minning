@@ -199,6 +199,7 @@ def test_api_endpoints_end_to_end(tmp_path: Path):
         drive=DriveSyncManager(folder_id="", db_path=tmp_path / "api_test.db"),
         auto_sync_on_startup=False,
         enable_telegram=False,
+        require_auth=False,
     )
     app.state.ctx.draws = _make_synthetic_draws(60, seed=99)
     app.state.ctx.draws_by_date = {d["date"]: d for d in app.state.ctx.draws}
@@ -384,3 +385,136 @@ def test_launcher_restarts_outdated_instance(monkeypatch, tmp_path: Path, runnin
     else:
         assert calls["stopped"] == []
         assert calls["served"] == []
+
+
+def test_closed_admin_security_and_isolation(monkeypatch, tmp_path: Path):
+    """Verify private-web gating, admin-only user management, IDOR blocking, and instant session revocation."""
+    from starlette.testclient import TestClient
+    from backend.drive_sync import DriveSyncManager
+
+    monkeypatch.setenv("PORT", "8000")
+    monkeypatch.setenv("ADMIN_USERNAME", "boss")
+    monkeypatch.setenv("ADMIN_PASSWORD", "BossPass#2026")
+    monkeypatch.setenv("SESSION_SECRET", "unit-test-secret-key-2026")
+
+    db = GameDB(db_path=tmp_path / "sec_test.db")
+    drive = DriveSyncManager(folder_id="", db_path=tmp_path / "sec_test.db")
+    app = create_app(
+        db=db,
+        drive=drive,
+        auto_sync_on_startup=False,
+        enable_telegram=False,
+        require_auth=True,
+    )
+    app.state.ctx.draws = _make_synthetic_draws(60, seed=7)
+    app.state.ctx.draws_by_date = {d["date"]: d for d in app.state.ctx.draws}
+
+    with TestClient(app) as anon, TestClient(app) as admin_cli, TestClient(app) as user_cli:
+        # 1. Public visitor ONLY sees login page, NEVER main app HTML, JS, CSS, or APIs
+        home = anon.get("/")
+        assert home.status_code == 200
+        assert "Đăng Nhập Hệ Thống" in home.text
+        assert "btn-run-backtest" not in home.text
+        assert home.headers.get("x-frame-options") == "DENY"
+        assert home.headers.get("x-content-type-options") == "nosniff"
+
+        for blocked in (
+            "/static/app.js",
+            "/static/styles.css",
+            "/static/index.html",
+            "/api/state?mode=live",
+            "/api/recommend?mode=live",
+            "/api/players",
+            "/api/leaderboard",
+        ):
+            assert anon.get(blocked).status_code == 401, f"{blocked} must require login"
+
+        assert anon.post("/api/players", json={"name": "Hacker", "password": "Password123"}).status_code == 401
+        assert anon.post("/api/drive/backup").status_code == 401
+
+        # Health endpoint on Cloud leaks zero internal details
+        h = anon.get("/api/health")
+        assert h.status_code == 200
+        assert h.json() == {"status": "ok"}
+
+        # 2. Admin logs in and gets full app + admin controls
+        login_admin = admin_cli.post("/api/auth/login", json={"name": "boss", "password": "BossPass#2026"})
+        assert login_admin.status_code == 200
+        admin_user = login_admin.json()["player"]
+        assert admin_user["is_admin"] is True
+
+        assert "btn-admin-panel" in admin_cli.get("/").text
+        assert admin_cli.get("/static/app.js").status_code == 200
+
+        # Admin creates a normal user account
+        created = admin_cli.post(
+            "/api/players",
+            json={"name": "Khach1", "initial_balance": 5_000_000, "password": "UserPass123"},
+        )
+        assert created.status_code == 200
+        khach = created.json()["player"]
+        assert khach["is_admin"] is False
+
+        # 3. Normal user logs in
+        login_u = user_cli.post("/api/auth/login", json={"name": "Khach1", "password": "UserPass123"})
+        assert login_u.status_code == 200
+
+        # Normal user CANNOT list other players, create, delete, lock, reset others, or trigger Drive backup
+        plist = user_cli.get("/api/players").json()
+        assert len(plist["players"]) == 1
+        assert plist["players"][0]["id"] == khach["id"]
+        assert user_cli.post("/api/players", json={"name": "SelfReg", "password": "Password123"}).status_code == 403
+        assert user_cli.delete(f"/api/players/{admin_user['id']}").status_code == 403
+        assert user_cli.post(f"/api/players/{admin_user['id']}/admin-reset-password", json={"new_password": "hacked123"}).status_code == 403
+        assert user_cli.post(f"/api/players/{admin_user['id']}/toggle-active", json={"is_active": False}).status_code == 403
+        assert user_cli.post(f"/api/players/{admin_user['id']}/reset-live").status_code == 403
+        assert user_cli.post("/api/drive/backup").status_code == 403
+
+        # IDOR protection: trying to pass admin's player_id still returns Khach1's own state!
+        st_idor = user_cli.get(f"/api/state?mode=live&player_id={admin_user['id']}")
+        assert st_idor.status_code == 200
+        assert st_idor.json()["player"]["id"] == khach["id"]
+
+        # 4. Admin locks Khach1 -> existing browser cookie is IMMEDIATELY invalidated!
+        lock_res = admin_cli.post(f"/api/players/{khach['id']}/toggle-active", json={"is_active": False})
+        assert lock_res.status_code == 200
+        assert user_cli.get("/api/state?mode=live").status_code == 401
+
+        # Unlock, log back in, then Admin resets password -> old cookie ALSO invalidated immediately!
+        assert admin_cli.post(f"/api/players/{khach['id']}/toggle-active", json={"is_active": True}).status_code == 200
+        assert user_cli.post("/api/auth/login", json={"name": "Khach1", "password": "UserPass123"}).status_code == 200
+        assert user_cli.get("/api/state?mode=live").status_code == 200
+
+        assert admin_cli.post(
+            f"/api/players/{khach['id']}/admin-reset-password",
+            json={"new_password": "NewPass456"},
+        ).status_code == 200
+        assert user_cli.get("/api/state?mode=live").status_code == 401
+        assert user_cli.post("/api/auth/login", json={"name": "Khach1", "password": "NewPass456"}).status_code == 200
+
+
+def test_login_rate_limiting(monkeypatch, tmp_path: Path):
+    """Verify brute-force attempts on /api/auth/login are blocked with HTTP 429."""
+    from starlette.testclient import TestClient
+    from backend.drive_sync import DriveSyncManager
+
+    monkeypatch.setenv("PORT", "8000")
+    monkeypatch.setenv("ADMIN_USERNAME", "boss")
+    monkeypatch.setenv("ADMIN_PASSWORD", "BossPass#2026")
+
+    db = GameDB(db_path=tmp_path / "rl_test.db")
+    drive = DriveSyncManager(folder_id="", db_path=tmp_path / "rl_test.db")
+    app = create_app(
+        db=db,
+        drive=drive,
+        auto_sync_on_startup=False,
+        enable_telegram=False,
+        require_auth=True,
+    )
+    with TestClient(app) as client:
+        for _ in range(8):
+            r = client.post("/api/auth/login", json={"name": "boss", "password": "wrong"})
+            assert r.status_code == 401
+        blocked = client.post("/api/auth/login", json={"name": "boss", "password": "wrong"})
+        assert blocked.status_code == 429
+

@@ -26,14 +26,21 @@ def _now_iso() -> str:
     return datetime.now(VN_TZ).isoformat(timespec="seconds")
 
 
-def hash_password(password: str) -> str:
+def hash_password(password: str, min_length: int = 6) -> str:
     """Hash a password securely using PBKDF2-HMAC-SHA256 with a random 16-byte salt."""
     clean = password.strip()
-    if len(clean) < 3:
-        raise ValueError("Mật khẩu phải có ít nhất 3 ký tự.")
+    if len(clean) < min_length:
+        raise ValueError(f"Mật khẩu phải có ít nhất {min_length} ký tự.")
     salt = secrets.token_hex(16)
     dk = hashlib.pbkdf2_hmac("sha256", clean.encode("utf-8"), salt.encode("utf-8"), 120_000)
     return f"pbkdf2_sha256${salt}${dk.hex()}"
+
+
+def password_fingerprint(stored_hash: str | None) -> str:
+    """Short stable fingerprint of password_hash used to invalidate sessions on password change."""
+    if not stored_hash:
+        return "none"
+    return hashlib.sha256(stored_hash.encode("utf-8")).hexdigest()[:16]
 
 
 def verify_password(password: str, stored_hash: str | None) -> bool:
@@ -55,6 +62,8 @@ def _sanitize_player(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     d = dict(row)
     pw_hash = d.pop("password_hash", None)
     d["has_password"] = bool(pw_hash)
+    d["is_admin"] = bool(d.get("is_admin", 0))
+    d["is_active"] = bool(d.get("is_active", 1))
     return d
 
 
@@ -81,6 +90,8 @@ class GameDB:
                     live_balance INTEGER NOT NULL,
                     telegram_id INTEGER UNIQUE,
                     password_hash TEXT,
+                    is_admin INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 );
 
@@ -133,6 +144,10 @@ class GameDB:
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_players_tg_id ON players(telegram_id);")
             if "password_hash" not in cols:
                 conn.execute("ALTER TABLE players ADD COLUMN password_hash TEXT;")
+            if "is_admin" not in cols:
+                conn.execute("ALTER TABLE players ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;")
+            if "is_active" not in cols:
+                conn.execute("ALTER TABLE players ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;")
 
     # ---------------- Players & Auth ----------------
     def ensure_default_player(self) -> dict[str, Any]:
@@ -173,6 +188,7 @@ class GameDB:
         initial_balance: int = DEFAULT_INITIAL_BALANCE,
         password: str | None = None,
         allow_existing: bool = True,
+        is_admin: bool = False,
     ) -> dict[str, Any]:
         clean = name.strip()[:32]
         if not clean:
@@ -184,24 +200,76 @@ class GameDB:
             existing = conn.execute("SELECT * FROM players WHERE lower(name) = lower(?)", (clean,)).fetchone()
             if existing:
                 if not allow_existing:
-                    raise ValueError(f"Tên tài khoản \"{clean}\" đã tồn tại. Hãy chọn tên khác hoặc đăng nhập!")
+                    raise ValueError(f"Tên tài khoản \"{clean}\" đã tồn tại. Hãy chọn tên khác!")
                 return _sanitize_player(existing)
             cur = conn.execute(
-                "INSERT INTO players (name, initial_balance, live_balance, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-                (clean, bal, bal, pw_hash, now),
+                """
+                INSERT INTO players
+                    (name, initial_balance, live_balance, password_hash, is_admin, is_active, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                """,
+                (clean, bal, bal, pw_hash, 1 if is_admin else 0, now),
             )
             row = conn.execute("SELECT * FROM players WHERE id = ?", (cur.lastrowid,)).fetchone()
             return _sanitize_player(row)
 
+    def ensure_admin_account(
+        self,
+        username: str,
+        password: str,
+        initial_balance: int = DEFAULT_INITIAL_BALANCE,
+    ) -> dict[str, Any]:
+        """Ensure the configured admin account exists, is active, has admin role & current env password."""
+        clean = (username or "").strip()[:32]
+        if not clean:
+            raise ValueError("ADMIN_USERNAME không được để trống.")
+        if not password or len(password.strip()) < 6:
+            raise ValueError("ADMIN_PASSWORD phải có ít nhất 6 ký tự.")
+
+        now = _now_iso()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM players WHERE lower(name) = lower(?)", (clean,)).fetchone()
+            if row:
+                needs_pw_update = not verify_password(password, row["password_hash"])
+                new_hash = hash_password(password) if needs_pw_update else row["password_hash"]
+                conn.execute(
+                    "UPDATE players SET is_admin = 1, is_active = 1, password_hash = ? WHERE id = ?",
+                    (new_hash, row["id"]),
+                )
+                updated = conn.execute("SELECT * FROM players WHERE id = ?", (row["id"],)).fetchone()
+                return _sanitize_player(updated)
+
+            bal = max(COST_PER_POINT * 10, int(initial_balance))
+            pw_hash = hash_password(password)
+            cur = conn.execute(
+                """
+                INSERT INTO players
+                    (name, initial_balance, live_balance, password_hash, is_admin, is_active, created_at)
+                VALUES (?, ?, ?, ?, 1, 1, ?)
+                """,
+                (clean, bal, bal, pw_hash, now),
+            )
+            created = conn.execute("SELECT * FROM players WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return _sanitize_player(created)
+
     def list_players(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM players ORDER BY id ASC").fetchall()
+            rows = conn.execute("SELECT * FROM players ORDER BY is_admin DESC, id ASC").fetchall()
             return [_sanitize_player(r) for r in rows]
 
     def get_player(self, player_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
             return _sanitize_player(row) if row else None
+
+    def get_player_auth_record(self, player_id: int) -> tuple[dict[str, Any], str] | None:
+        """Internal: return (sanitized_player, password_fingerprint) for session validation."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            if not row:
+                return None
+            fp = password_fingerprint(row["password_hash"])
+            return _sanitize_player(row), fp
 
     def set_player_password(
         self,
@@ -222,6 +290,31 @@ class GameDB:
             updated = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
             return _sanitize_player(updated)
 
+    def admin_reset_password(self, player_id: int, new_password: str) -> dict[str, Any]:
+        """Admin-only: reset a user's password and log out their Telegram sessions."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            if not row:
+                raise ValueError("Không tìm thấy tài khoản.")
+            new_hash = hash_password(new_password)
+            conn.execute("UPDATE players SET password_hash = ? WHERE id = ?", (new_hash, player_id))
+            conn.execute("DELETE FROM telegram_sessions WHERE player_id = ?", (player_id,))
+            updated = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            return _sanitize_player(updated)
+
+    def set_player_active(self, player_id: int, is_active: bool) -> dict[str, Any]:
+        """Admin-only: lock or unlock a user account (locking immediately kicks Telegram too)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            if not row:
+                raise ValueError("Không tìm thấy tài khoản.")
+            active_val = 1 if is_active else 0
+            conn.execute("UPDATE players SET is_active = ? WHERE id = ?", (active_val, player_id))
+            if not is_active:
+                conn.execute("DELETE FROM telegram_sessions WHERE player_id = ?", (player_id,))
+            updated = conn.execute("SELECT * FROM players WHERE id = ?", (player_id,)).fetchone()
+            return _sanitize_player(updated)
+
     def authenticate_player(self, username: str, password: str) -> dict[str, Any]:
         """Verify username + password and return sanitized player record."""
         clean = (username or "").strip()
@@ -229,15 +322,10 @@ class GameDB:
             raise ValueError("Vui lòng nhập đầy đủ tên tài khoản và mật khẩu.")
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM players WHERE lower(name) = lower(?)", (clean,)).fetchone()
-            if not row:
-                raise ValueError(f"Không tìm thấy tài khoản \"{clean}\".")
-            if not row["password_hash"]:
-                raise ValueError(
-                    f"Tài khoản \"{row['name']}\" chưa đặt mật khẩu. "
-                    "Hãy mở Web App bấm nút 🔑 Mật khẩu để đặt mật khẩu trước khi đăng nhập Bot!"
-                )
-            if not verify_password(password, row["password_hash"]):
-                raise ValueError("Sai mật khẩu! Vui lòng thử lại.")
+            if not row or not row["password_hash"] or not verify_password(password, row["password_hash"]):
+                raise ValueError("Sai tên tài khoản hoặc mật khẩu.")
+            if not bool(row["is_active"]):
+                raise ValueError("Tài khoản này đã bị tạm khóa. Vui lòng liên hệ quản trị viên.")
             return _sanitize_player(row)
 
     # ---------------- Telegram Login Sessions ----------------
@@ -275,7 +363,7 @@ class GameDB:
                 SELECT p.*
                 FROM telegram_sessions ts
                 JOIN players p ON p.id = ts.player_id
-                WHERE ts.telegram_id = ?
+                WHERE ts.telegram_id = ? AND COALESCE(p.is_active, 1) = 1
                 """,
                 (int(telegram_id),),
             ).fetchone()

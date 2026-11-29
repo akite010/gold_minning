@@ -51,6 +51,9 @@ const BT_PLAIN_LABELS = {
 
 const state = {
   mode: "live", // 'live' (default: real latest draw & today's bet) | 'replay'
+  authRequired: false,
+  currentUser: null,
+  lastCreatedCredsText: "",
   playerId: null,
   players: [],
   data: null,
@@ -103,9 +106,14 @@ function showToast(msg, isError = false) {
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     ...opts,
   });
+  if (res.status === 401) {
+    window.location.replace("/login");
+    throw new Error("Phiên đăng nhập đã hết hạn. Đang chuyển về trang đăng nhập...");
+  }
   const json = await res.json();
   if (!res.ok || json.error) {
     throw new Error(json.error || `HTTP ${res.status}`);
@@ -113,18 +121,61 @@ async function api(url, opts = {}) {
   return json;
 }
 
+function updateAuthTopbar() {
+  const pill = document.getElementById("current-user-pill");
+  const select = document.getElementById("player-select");
+  const btnNew = document.getElementById("btn-new-player");
+  const btnDel = document.getElementById("btn-delete-player");
+  const btnAdmin = document.getElementById("btn-admin-panel");
+  const btnLogout = document.getElementById("btn-logout");
+
+  if (state.authRequired && state.currentUser) {
+    const isAdmin = Boolean(state.currentUser.is_admin);
+    pill.textContent = isAdmin
+      ? `👑 Admin · ${state.currentUser.name}`
+      : `👤 ${state.currentUser.name}`;
+    pill.classList.toggle("is-admin", isAdmin);
+    pill.classList.remove("hidden");
+    select.classList.add("hidden");
+    btnNew.classList.add("hidden");
+    btnDel.classList.add("hidden");
+    btnAdmin.classList.toggle("hidden", !isAdmin);
+    btnLogout.classList.remove("hidden");
+  } else {
+    pill.classList.add("hidden");
+    select.classList.remove("hidden");
+    btnNew.classList.remove("hidden");
+    btnDel.classList.remove("hidden");
+    btnAdmin.classList.add("hidden");
+    btnLogout.classList.add("hidden");
+  }
+}
+
 // ---------------- Initialization ----------------
 async function init() {
   bindEvents();
   try {
+    const me = await api("/api/auth/me");
+    state.authRequired = Boolean(me.require_auth);
+    state.currentUser = me.user || null;
+    if (state.authRequired && !me.authenticated) {
+      window.location.replace("/login");
+      return;
+    }
+
     const savedPlayer = localStorage.getItem("xstk_player_id");
     const savedMode = localStorage.getItem("xstk_mode_v2");
     if (savedMode === "live" || savedMode === "replay") state.mode = savedMode;
 
     const pRes = await api("/api/players");
-    state.players = pRes.players;
-    const found = state.players.find((p) => String(p.id) === savedPlayer);
-    state.playerId = found ? found.id : state.players[0].id;
+    state.players = pRes.players || [];
+    if (state.authRequired && state.currentUser) {
+      state.playerId = state.currentUser.id;
+    } else {
+      const found = state.players.find((p) => String(p.id) === savedPlayer);
+      state.playerId = found ? found.id : state.players[0].id;
+    }
+    updateAuthTopbar();
     renderPlayerSelect();
     updateModeUI();
     await loadState(true);
@@ -393,6 +444,96 @@ function bindEvents() {
     });
   });
 
+  // Logout button
+  document.getElementById("btn-logout").addEventListener("click", async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+    } catch (_) {}
+    window.location.replace("/login");
+  });
+
+  // Modal: Admin Account Manager
+  const modalAdmin = document.getElementById("modal-admin");
+  document.getElementById("btn-admin-panel").addEventListener("click", async () => {
+    modalAdmin.classList.remove("hidden");
+    document.getElementById("admin-created-box").classList.add("hidden");
+    await refreshAdminUsers();
+  });
+  document.getElementById("btn-close-admin").addEventListener("click", () => {
+    modalAdmin.classList.add("hidden");
+  });
+  document.getElementById("btn-gen-pw").addEventListener("click", () => {
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let out = "";
+    const buf = new Uint32Array(8);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(buf);
+      for (let i = 0; i < buf.length; i++) out += chars[buf[i] % chars.length];
+    } else {
+      for (let i = 0; i < 8; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    }
+    document.getElementById("admin-new-password").value = out;
+  });
+  document.getElementById("btn-admin-create").addEventListener("click", async () => {
+    const name = document.getElementById("admin-new-name").value.trim();
+    const password = document.getElementById("admin-new-password").value.trim();
+    const bal = kToVND(document.getElementById("admin-new-balance").value, 10000000);
+    if (!name) {
+      showToast("Vui lòng nhập tên đăng nhập cho người dùng.", true);
+      return;
+    }
+    if (password.length < 6) {
+      showToast("Mật khẩu phải có ít nhất 6 ký tự.", true);
+      return;
+    }
+    try {
+      const res = await api("/api/players", {
+        method: "POST",
+        body: JSON.stringify({ name, initial_balance: bal, password }),
+      });
+      state.players = res.players || [];
+      renderAdminUserTable();
+      document.getElementById("admin-new-name").value = "";
+      document.getElementById("admin-new-password").value = "";
+      const appUrl = window.location.origin;
+      state.lastCreatedCredsText =
+        `Link web: ${appUrl}\nTài khoản: ${res.player.name}\nMật khẩu: ${password}`;
+      document.getElementById("admin-created-text").textContent =
+        `✅ Đã tạo tài khoản "${res.player.name}" thành công!\n${state.lastCreatedCredsText}`;
+      document.getElementById("admin-created-box").classList.remove("hidden");
+      showToast(`Đã tạo tài khoản "${res.player.name}" thành công!`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  document.getElementById("btn-copy-creds").addEventListener("click", async () => {
+    if (!state.lastCreatedCredsText) return;
+    try {
+      await navigator.clipboard.writeText(state.lastCreatedCredsText);
+      showToast("Đã copy thông tin đăng nhập! Bạn có thể dán gửi cho người dùng.");
+    } catch (_) {
+      showToast("Hãy bôi đen khung màu xanh để copy nhé.", true);
+    }
+  });
+  document.getElementById("btn-admin-backup").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-admin-backup");
+    btn.disabled = true;
+    try {
+      const res = await api("/api/drive/backup", { method: "POST" });
+      if (res.skipped) {
+        showToast("Google Drive chưa được cấu hình.", true);
+      } else if (res.ok) {
+        showToast("Đã sao lưu toàn bộ dữ liệu lên Google Drive!");
+      } else {
+        showToast("Sao lưu chưa thành công: " + (res.error || ""), true);
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // Backtest, Strategy Advisor & Simulator buttons
   document.getElementById("btn-run-advisor").addEventListener("click", loadStrategyAdvisor);
   document.getElementById("adv-risk").addEventListener("change", loadStrategyAdvisor);
@@ -439,6 +580,114 @@ function renderPlayerSelect() {
   sel.innerHTML = state.players
     .map((p) => `<option value="${p.id}" ${p.id === state.playerId ? "selected" : ""}>👤 ${esc(p.name)}</option>`)
     .join("");
+}
+
+async function refreshAdminUsers() {
+  try {
+    const res = await api("/api/players");
+    state.players = res.players || [];
+    renderAdminUserTable();
+  } catch (err) {
+    showToast("Không tải được danh sách tài khoản: " + err.message, true);
+  }
+}
+
+function renderAdminUserTable() {
+  const tbody = document.getElementById("admin-user-tbody");
+  const countEl = document.getElementById("admin-user-count");
+  if (!tbody) return;
+  const users = state.players || [];
+  if (countEl) countEl.textContent = String(users.length);
+  const myId = state.currentUser ? state.currentUser.id : state.playerId;
+
+  tbody.innerHTML = users
+    .map((u) => {
+      const isSelf = u.id === myId;
+      const isActive = u.is_active !== false;
+      const roleBadge = u.is_admin ? `<span class="role-badge-admin">Admin</span>` : "";
+      const pwHint = u.has_password ? "" : ` <span class="muted">(chưa có MK)</span>`;
+      const statusHtml = isActive
+        ? `<span class="status-badge active">Hoạt động</span>`
+        : `<span class="status-badge locked">Đã khóa</span>`;
+      const lockLabel = isActive ? "🔒 Khóa" : "🔓 Mở";
+      const selfBtns = isSelf
+        ? `<span class="muted">Tài khoản của bạn</span>`
+        : `
+          <button class="btn btn-ghost btn-sm" data-admin-action="reset-pw" data-uid="${u.id}">🔑 Đặt lại MK</button>
+          <button class="btn btn-ghost btn-sm" data-admin-action="toggle-active" data-uid="${u.id}" data-next="${isActive ? "0" : "1"}">${lockLabel}</button>
+          <button class="btn btn-danger-ghost btn-sm" data-admin-action="delete" data-uid="${u.id}">🗑 Xóa</button>
+        `;
+      return `
+        <tr>
+          <td><strong>${esc(u.name)}</strong>${roleBadge}${pwHint}</td>
+          <td class="num mono">${fmtVND(u.live_balance)}</td>
+          <td>${statusHtml}</td>
+          <td class="num"><div class="admin-row-actions">${selfBtns}</div></td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("[data-admin-action]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const action = btn.dataset.adminAction;
+      const uid = Number(btn.dataset.uid);
+      const target = users.find((x) => x.id === uid);
+      if (!target) return;
+
+      if (action === "reset-pw") {
+        const nextPw = prompt(`Nhập mật khẩu mới cho "${target.name}" (tối thiểu 6 ký tự):`);
+        if (nextPw === null) return;
+        const cleanPw = nextPw.trim();
+        if (cleanPw.length < 6) {
+          showToast("Mật khẩu mới phải có ít nhất 6 ký tự.", true);
+          return;
+        }
+        try {
+          const res = await api(`/api/players/${uid}/admin-reset-password`, {
+            method: "POST",
+            body: JSON.stringify({ new_password: cleanPw }),
+          });
+          state.players = res.players || [];
+          renderAdminUserTable();
+          showToast(`Đã đặt lại mật khẩu cho "${target.name}" và đăng xuất các phiên cũ.`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      } else if (action === "toggle-active") {
+        const nextActive = btn.dataset.next === "1";
+        const confirmMsg = nextActive
+          ? `Mở khóa lại tài khoản "${target.name}"?`
+          : `Khóa tài khoản "${target.name}"? Người này sẽ bị đăng xuất ngay khỏi Web và Telegram.`;
+        if (!confirm(confirmMsg)) return;
+        try {
+          const res = await api(`/api/players/${uid}/toggle-active`, {
+            method: "POST",
+            body: JSON.stringify({ is_active: nextActive }),
+          });
+          state.players = res.players || [];
+          renderAdminUserTable();
+          showToast(
+            nextActive
+              ? `Đã mở khóa tài khoản "${target.name}".`
+              : `Đã khóa tài khoản "${target.name}".`
+          );
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      } else if (action === "delete") {
+        if (!confirm(`Xóa vĩnh viễn tài khoản "${target.name}" cùng toàn bộ lịch sử chơi?`)) return;
+        try {
+          const res = await api(`/api/players/${uid}`, { method: "DELETE" });
+          state.players = res.players || [];
+          renderAdminUserTable();
+          showToast(`Đã xóa tài khoản "${res.deleted_name}".`);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
+    });
+  });
 }
 
 function switchTab(tabId) {

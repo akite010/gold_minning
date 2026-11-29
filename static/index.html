@@ -35,10 +35,13 @@
         </div>
 
         <div class="player-bar">
+          <span id="current-user-pill" class="user-pill hidden"></span>
           <select id="player-select" title="Chọn người chơi"></select>
           <button id="btn-new-player" class="btn btn-ghost btn-sm" title="Tạo người chơi mới">+ Thêm</button>
-          <button id="btn-player-password" class="btn btn-ghost btn-sm" title="Đặt hoặc đổi mật khẩu đăng nhập Bot Telegram">🔑 Mật khẩu</button>
+          <button id="btn-admin-panel" class="btn btn-primary btn-sm hidden" title="Quản trị tài khoản người dùng">🛡 Quản trị</button>
+          <button id="btn-player-password" class="btn btn-ghost btn-sm" title="Đổi mật khẩu tài khoản của bạn">🔑 Mật khẩu</button>
           <button id="btn-delete-player" class="btn btn-danger-ghost btn-sm" title="Xóa người chơi đang chọn">🗑 Xóa</button>
+          <button id="btn-logout" class="btn btn-ghost btn-sm hidden" title="Đăng xuất khỏi hệ thống">🚪 Thoát</button>
         </div>
 
         <button id="btn-sync" class="btn btn-outline btn-sm" title="Tải kết quả XSMB mới nhất">
@@ -555,8 +558,8 @@
       <label class="field">Vốn ban đầu (k · VD: 10000 = 10 triệu)
         <input type="number" id="input-player-balance" value="10000" step="500" min="500" />
       </label>
-      <label class="field">Mật khẩu đăng nhập Bot Telegram (tối thiểu 3 ký tự)
-        <input type="password" id="input-player-password" placeholder="VD: 123456" maxlength="64" />
+      <label class="field">Mật khẩu đăng nhập (tối thiểu 6 ký tự)
+        <input type="password" id="input-player-password" placeholder="VD: matkhau123" maxlength="64" />
       </label>
       <div class="modal-actions">
         <button id="btn-cancel-player" class="btn btn-ghost">Hủy</button>
@@ -573,7 +576,7 @@
       <label class="field hidden" id="field-cur-password">Mật khẩu hiện tại
         <input type="password" id="input-cur-password" placeholder="Nhập mật khẩu cũ" maxlength="64" />
       </label>
-      <label class="field">Mật khẩu mới (tối thiểu 3 ký tự)
+      <label class="field">Mật khẩu mới (tối thiểu 6 ký tự)
         <input type="password" id="input-new-password" placeholder="Nhập mật khẩu mới" maxlength="64" />
       </label>
       <div class="modal-actions">
@@ -597,6 +600,63 @@
       <div class="modal-actions">
         <button id="btn-cancel-replay" class="btn btn-ghost">Hủy</button>
         <button id="btn-confirm-replay" class="btn btn-primary">Bắt đầu chơi mới</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Admin Account Manager (Admin-only) -->
+  <div id="modal-admin" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head-row">
+        <div>
+          <h3>🛡 Quản Trị Tài Khoản Kín</h3>
+          <p class="muted">Chỉ mình bạn có quyền tạo tài khoản mới để cấp cho người dùng, đặt lại mật khẩu hoặc khóa/xóa tài khoản.</p>
+        </div>
+        <button id="btn-close-admin" class="btn btn-ghost btn-sm">✕ Đóng</button>
+      </div>
+
+      <div class="admin-section">
+        <h4>➕ Tạo Tài Khoản Mới Để Cấp Cho Người Dùng</h4>
+        <div class="admin-form-grid">
+          <label class="field">Tên đăng nhập
+            <input type="text" id="admin-new-name" placeholder="VD: tuan_anh" maxlength="32" />
+          </label>
+          <label class="field">Mật khẩu (tối thiểu 6 ký tự)
+            <div class="pw-gen-row">
+              <input type="text" id="admin-new-password" placeholder="Nhập hoặc bấm tạo tự động" maxlength="64" />
+              <button type="button" id="btn-gen-pw" class="btn btn-ghost btn-sm" title="Tạo mật khẩu ngẫu nhiên">🎲 Tạo</button>
+            </div>
+          </label>
+          <label class="field">Vốn ban đầu (k · VD: 10000 = 10 triệu)
+            <input type="number" id="admin-new-balance" value="10000" step="500" min="500" />
+          </label>
+        </div>
+        <div class="admin-create-actions">
+          <button id="btn-admin-create" class="btn btn-primary btn-sm">✨ Tạo &amp; Cấp Tài Khoản</button>
+          <button id="btn-admin-backup" class="btn btn-outline btn-sm">☁️ Sao lưu Google Drive ngay</button>
+        </div>
+
+        <div id="admin-created-box" class="admin-created-box hidden">
+          <div class="admin-created-text" id="admin-created-text"></div>
+          <button type="button" id="btn-copy-creds" class="btn btn-primary btn-sm">📋 Copy gửi cho người dùng</button>
+        </div>
+      </div>
+
+      <div class="admin-section">
+        <h4>👥 Danh Sách Tài Khoản (<span id="admin-user-count">0</span>)</h4>
+        <div class="table-wrap admin-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Tài khoản</th>
+                <th class="num">Số dư Live</th>
+                <th>Trạng thái</th>
+                <th class="num">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="admin-user-tbody"></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>

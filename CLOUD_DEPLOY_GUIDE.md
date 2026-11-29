@@ -32,12 +32,16 @@ Dự án đã có sẵn [Dockerfile](Dockerfile) và [render.yaml](render.yaml).
 ### Cách nhanh nhất (Render.com — miễn phí):
 1. Đẩy thư mục `x:\XSTK` lên một repo **GitHub** (đã có `.gitignore` chặn lộ `.env` và key).
 2. Đăng nhập [render.com](https://render.com/) → **New → Web Service** → chọn repo GitHub của bạn (Render tự nhận `Dockerfile` / `render.yaml`).
-3. Vào tab **Environment**, điền 3–4 biến môi trường:
-   - `TELEGRAM_BOT_TOKEN`
-   - `GDRIVE_FOLDER_ID`
-   - `GDRIVE_SERVICE_ACCOUNT_JSON`
-   - *(Tùy chọn)* `TELEGRAM_ALLOWED_IDS`
-4. Bấm **Deploy**! Render tự cấp `RENDER_EXTERNAL_URL` (HTTPS), app sẽ tự đăng ký **Telegram Webhook**, khôi phục dữ liệu từ Drive và chạy song song cả **Web App** lẫn **Bot Telegram**.
+3. Vào tab **Environment**, điền các biến môi trường:
+   - **Bảo mật & Quản trị kín (bắt buộc):**
+     - `ADMIN_USERNAME` — tên tài khoản quản trị của bạn (VD: `admin`)
+     - `ADMIN_PASSWORD` — mật khẩu quản trị của bạn (tối thiểu 6 ký tự, khó đoán)
+   - **Telegram & Google Drive:**
+     - `TELEGRAM_BOT_TOKEN`
+     - `GDRIVE_FOLDER_ID`
+     - `GDRIVE_SERVICE_ACCOUNT_JSON`
+     - *(Tùy chọn)* `TELEGRAM_ALLOWED_IDS`
+4. Bấm **Deploy**! Khi web chạy lên, người ngoài mở link sẽ **chỉ thấy màn hình đăng nhập** — không xem được tính năng hay số liệu nào và không tự đăng ký được. Chỉ mình bạn đăng nhập tài khoản Admin, bấm nút **🛡 Quản trị** trên góc phải để tạo/cấp tài khoản, đổi mật khẩu hộ hoặc khóa/xóa tài khoản bất cứ lúc nào.
 5. *(Mẹo giữ Render Free không ngủ 24/7)*: Dùng dịch vụ ping miễn phí như [cron-job.org](https://cron-job.org/) hoặc UptimeRobot gọi `GET https://<ten-app>.onrender.com/api/health` mỗi **10 phút** (và 1 lần lúc **18:35**). Hoặc dùng **Railway / Fly.io / VPS** thì luôn thức 24/7 sẵn!
 
 ---

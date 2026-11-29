@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng Nhập · Hệ Thống Nội Bộ</title>
+  <link rel="icon" type="image/x-icon" href="/static/app_icon.ico" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #6366f1;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.14), transparent 45%),
+        radial-gradient(circle at 80% 80%, rgba(99, 102, 241, 0.16), transparent 45%),
+        var(--bg);
+    }
+    .login-card {
+      width: 100%;
+      max-width: 400px;
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+      backdrop-filter: blur(12px);
+    }
+    .brand {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .brand img {
+      width: 56px;
+      height: 56px;
+      border-radius: 14px;
+      object-fit: cover;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .brand h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand p {
+      font-size: 0.88rem;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+    .field label {
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #cbd5e1;
+    }
+    .field input {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.9);
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .field input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+    }
+    .btn-submit {
+      width: 100%;
+      margin-top: 6px;
+      padding: 12px 16px;
+      border: none;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #fff;
+      font-size: 0.96rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    .btn-submit:hover { opacity: 0.94; }
+    .btn-submit:active { transform: scale(0.99); }
+    .btn-submit:disabled { opacity: 0.55; cursor: not-allowed; }
+    .alert {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+      line-height: 1.45;
+      display: none;
+    }
+    .alert.show { display: block; }
+    .alert.error {
+      background: rgba(248, 113, 113, 0.12);
+      border: 1px solid rgba(248, 113, 113, 0.35);
+      color: #fecaca;
+    }
+    .alert.warn {
+      background: rgba(251, 191, 36, 0.12);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      color: #fde68a;
+    }
+    .footer-note {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <main class="login-card">
+    <div class="brand">
+      <img src="/static/app_icon.png" alt="Logo" />
+      <span class="pill">🔒 Truy cập riêng tư</span>
+      <h1>Đăng Nhập Hệ Thống</h1>
+      <p>Chỉ dành cho tài khoản được quản trị viên cấp quyền truy cập.</p>
+    </div>
+
+    <form id="login-form" autocomplete="on">
+      <div class="field">
+        <label for="username">Tên tài khoản</label>
+        <input
+          id="username"
+          name="username"
+          type="text"
+          autocomplete="username"
+          placeholder="Nhập tên tài khoản"
+          required
+          autofocus
+        />
+      </div>
+
+      <div class="field">
+        <label for="password">Mật khẩu</label>
+        <input
+          id="password"
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          placeholder="Nhập mật khẩu"
+          required
+        />
+      </div>
+
+      <button id="btn-login" type="submit" class="btn-submit">Đăng nhập</button>
+      <div id="msg-box" class="alert error" role="alert"></div>
+      <div id="setup-box" class="alert warn"></div>
+    </form>
+
+    <div class="footer-note">
+      Hệ thống không mở tự đăng ký.<br />
+      Nếu chưa có tài khoản hoặc quên mật khẩu, vui lòng liên hệ quản trị viên.
+    </div>
+  </main>
+
+  <script>
+    const form = document.getElementById("login-form");
+    const btn = document.getElementById("btn-login");
+    const msgBox = document.getElementById("msg-box");
+    const setupBox = document.getElementById("setup-box");
+
+    function showError(text) {
+      msgBox.textContent = text;
+      msgBox.classList.add("show");
+    }
+    function clearError() {
+      msgBox.textContent = "";
+      msgBox.classList.remove("show");
+    }
+
+    fetch("/api/auth/me", { credentials: "same-origin" })
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.authenticated) {
+          window.location.replace("/");
+          return;
+        }
+        if (data.require_auth && !data.admin_configured) {
+          setupBox.textContent =
+            "Lưu ý cho chủ web: Chưa cấu hình mật khẩu quản trị (ADMIN_PASSWORD) trong cài đặt Render Environment.";
+          setupBox.classList.add("show");
+        }
+      })
+      .catch(() => {});
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearError();
+      const name = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
+      if (!name || !password) {
+        showError("Vui lòng nhập đầy đủ tên tài khoản và mật khẩu.");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "Đang kiểm tra...";
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({ name, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          showError(data.error || "Đăng nhập thất bại.");
+          return;
+        }
+        window.location.replace("/");
+      } catch (err) {
+        showError("Không kết nối được tới máy chủ. Vui lòng thử lại.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Đăng nhập";
+      }
+    });
+  </script>
+</body>
+</html>
