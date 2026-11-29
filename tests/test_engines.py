@@ -529,3 +529,131 @@ def test_login_rate_limiting(monkeypatch, tmp_path: Path):
         blocked = client.post("/api/auth/login", json={"name": "boss", "password": "wrong"})
         assert blocked.status_code == 429
 
+
+def test_daily_1630_telegram_suggestion_push_and_scheduler(tmp_path: Path):
+    """Verify 16:30 VN daily suggestion push content, deduplication, retry safety & time window."""
+    import asyncio
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from backend.drive_sync import DriveSyncManager
+    from backend.server import AppContext, VN_TZ, run_daily_scheduler_tick
+    from backend.telegram_bot import DAILY_SUGGESTION_PUSH_TYPE, TelegramBotService
+
+    db = GameDB(db_path=tmp_path / "push_test.db")
+    p1 = db.create_player("An", 5_000_000, password="Password123")
+    p2 = db.create_player("Binh", 3_000_000, password="Password123")
+    p_locked = db.create_player("LockedUser", 2_000_000, password="Password123")
+
+    db.bind_telegram_session(1001, p1["id"])
+    db.bind_telegram_session(1002, p2["id"])
+    db.bind_telegram_session(1003, p_locked["id"])
+    db.set_player_active(p_locked["id"], False)  # kicks & prevents pushes
+
+    # An already placed a pending live bet for 2026-12-01; Binh has not
+    db.place_live_bet(p1["id"], "2026-12-01", [{"number": 27, "points": 10}], {})
+    assert db.count_pending_live_bets_for_date(p1["id"], "2026-12-01") == 1
+    assert db.count_pending_live_bets_for_date(p2["id"], "2026-12-01") == 0
+
+    draws = _make_synthetic_draws(60, seed=2026)
+    # Set the latest draw date to yesterday (2026-11-30) so scheduler won't need online sync
+    draws[-1]["date"] = "2026-11-30"
+
+    ctx = AppContext(
+        db=db,
+        drive=DriveSyncManager(folder_id="", db_path=tmp_path / "push_test.db"),
+    )
+    ctx.draws = draws
+    ctx.draws_by_date = {d["date"]: d for d in draws}
+
+    sent_messages: list[dict] = []
+    fail_once_ids: set[int] = {1002}
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, parse_mode=None, reply_markup=None):
+            if chat_id in fail_once_ids:
+                fail_once_ids.remove(chat_id)
+                raise RuntimeError("transient telegram timeout")
+            sent_messages.append({
+                "chat_id": chat_id,
+                "text": text,
+                "parse_mode": parse_mode,
+                "reply_markup": reply_markup,
+            })
+
+    svc = TelegramBotService(ctx)
+    svc.app = SimpleNamespace(bot=FakeBot())
+    ctx.bot = svc
+
+    # 1. Before 16:30 (16:29) -> must NOT push
+    notified_results: set[str] = set()
+    r_before = asyncio.run(
+        run_daily_scheduler_tick(ctx, datetime(2026, 12, 1, 16, 29, tzinfo=VN_TZ), notified_results)
+    )
+    assert r_before["suggestions_sent"] == 0
+    assert len(sent_messages) == 0
+
+    # 2. At 16:30 -> pushes to An (succeeds) & Binh (fails transiently once); LockedUser excluded
+    r_at_1630 = asyncio.run(
+        run_daily_scheduler_tick(ctx, datetime(2026, 12, 1, 16, 30, tzinfo=VN_TZ), notified_results)
+    )
+    assert r_at_1630["suggestions_sent"] == 1
+    assert [m["chat_id"] for m in sent_messages] == [1001]
+    assert db.has_bot_push_sent(DAILY_SUGGESTION_PUSH_TYPE, "2026-12-01", 1001) is True
+    assert db.has_bot_push_sent(DAILY_SUGGESTION_PUSH_TYPE, "2026-12-01", 1002) is False
+
+    msg_an = sent_messages[0]
+    assert "16:30" in msg_an["text"]
+    assert "2026-12-01" in msg_an["text"]
+    assert "56.18%" in msg_an["text"]
+    assert "66.79%" in msg_an["text"]
+    assert "Đã có 1 vé chờ kỳ hôm nay" in msg_an["text"]
+    cb_data = [
+        btn.callback_data
+        for row in msg_an["reply_markup"].inline_keyboard
+        for btn in row
+    ]
+    assert {"pts:10", "pts:20", "pts:30", "pts:50", "menu:goiy", "menu:vi"}.issubset(set(cb_data))
+
+    # 3. Next tick at 16:31 -> retries ONLY Binh; An is NOT duplicated!
+    r_retry = asyncio.run(
+        run_daily_scheduler_tick(ctx, datetime(2026, 12, 1, 16, 31, tzinfo=VN_TZ), notified_results)
+    )
+    assert r_retry["suggestions_sent"] == 1
+    assert [m["chat_id"] for m in sent_messages] == [1001, 1002]
+    assert "Chưa chốt vé kỳ hôm nay" in sent_messages[1]["text"]
+
+    # 4. Subsequent tick & fresh service instance (simulating server restart at 17:00) -> 0 duplicates
+    svc_restarted = TelegramBotService(ctx)
+    svc_restarted.app = SimpleNamespace(bot=FakeBot())
+    ctx.bot = svc_restarted
+    r_dup = asyncio.run(
+        run_daily_scheduler_tick(ctx, datetime(2026, 12, 1, 17, 0, tzinfo=VN_TZ), notified_results)
+    )
+    assert r_dup["suggestions_sent"] == 0
+    assert len(sent_messages) == 2
+
+    # 5. At/after 18:30 cutoff on a fresh day (2026-12-02) -> must NOT push pre-draw suggestions
+    draws[-1]["date"] = "2026-12-01"
+    ctx.draws_by_date = {d["date"]: d for d in draws}
+    r_cutoff = asyncio.run(
+        run_daily_scheduler_tick(ctx, datetime(2026, 12, 2, 18, 30, tzinfo=VN_TZ), notified_results)
+    )
+    assert r_cutoff["suggestions_sent"] == 0
+    assert len(sent_messages) == 2
+
+    # 6. If today's draw is already present at 16:30 -> must NOT push pre-draw suggestions
+    draws.append({
+        "date": "2026-12-02",
+        "numbers": [1] * NUM_PRIZES,
+        "prizes": {},
+        "source": "synthetic",
+    })
+    ctx.draws_by_date["2026-12-02"] = draws[-1]
+    r_already_drawn = asyncio.run(
+        run_daily_scheduler_tick(ctx, datetime(2026, 12, 2, 16, 30, tzinfo=VN_TZ), notified_results)
+    )
+    assert r_already_drawn["suggestions_sent"] == 0
+    assert len(sent_messages) == 2
+
+

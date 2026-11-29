@@ -22,6 +22,12 @@ from starlette.staticfiles import StaticFiles
 
 from .config import (
     COST_PER_POINT,
+    DAILY_SUGGESTION_HOUR,
+    DAILY_SUGGESTION_MINUTE,
+    DRAW_CUTOFF_HOUR,
+    DRAW_CUTOFF_MINUTE,
+    DRAW_RESULT_HOUR,
+    DRAW_RESULT_MINUTE,
     compute_code_version,
     DEFAULT_INITIAL_BALANCE,
     HISTORY_WINDOW_DAYS,
@@ -139,6 +145,58 @@ def _detect_auth_required() -> bool:
     if os.environ.get("ADMIN_PASSWORD", "").strip():
         return True
     return False
+
+
+async def run_daily_scheduler_tick(
+    ctx: AppContext,
+    now_vn: datetime,
+    notified_result_dates: set[str],
+) -> dict[str, Any]:
+    """Run one tick of the daily VN (UTC+7) schedule:
+    1) 16:30–18:29 (2h before 18:30 draw): push daily high-probability suggestions once/day per user.
+    2) >= 18:35: auto-sync XSMB results, settle live bets, backup Drive & push settlement results.
+    """
+    today_str = now_vn.strftime("%Y-%m-%d")
+    hm = (now_vn.hour, now_vn.minute)
+    result: dict[str, Any] = {
+        "date": today_str,
+        "suggestions_sent": 0,
+        "result_notified": False,
+    }
+
+    # 1. Pre-draw 16:30 daily suggestion push
+    if (
+        (DAILY_SUGGESTION_HOUR, DAILY_SUGGESTION_MINUTE) <= hm < (DRAW_CUTOFF_HOUR, DRAW_CUTOFF_MINUTE)
+        and today_str not in ctx.draws_by_date
+        and ctx.bot is not None
+        and ctx.bot.app is not None
+        and ctx.bot.has_pending_daily_suggestion_recipients(today_str)
+    ):
+        yesterday_str = (now_vn - timedelta(days=1)).strftime("%Y-%m-%d")
+        last_date = ctx.draws[-1]["date"] if ctx.draws else ""
+        if last_date < yesterday_str:
+            _, events = await asyncio.to_thread(ctx.refresh_data_with_events, True)
+            if events:
+                ctx.drive.backup_async()
+                await ctx.bot.notify_settled_events(events, latest_draw=None)
+
+        if today_str not in ctx.draws_by_date and ctx.draws:
+            sent = await ctx.bot.push_daily_suggestions(target_date=today_str)
+            result["suggestions_sent"] = sent
+            if sent > 0 and ctx.drive.enabled:
+                ctx.drive.backup_async()
+
+    # 2. Post-draw 18:35 result sync, auto-settle & push
+    if today_str not in notified_result_dates and hm >= (DRAW_RESULT_HOUR, DRAW_RESULT_MINUTE):
+        meta, events = await asyncio.to_thread(ctx.refresh_data_with_events, True)
+        if meta.get("last_date") == today_str:
+            notified_result_dates.add(today_str)
+            await asyncio.to_thread(ctx.drive.backup_to_drive)
+            if ctx.bot and ctx.bot.app is not None:
+                await ctx.bot.notify_settled_events(events, latest_draw=ctx.draws[-1])
+            result["result_notified"] = True
+
+    return result
 
 
 def create_app(
@@ -269,25 +327,17 @@ def create_app(
             return apply_security_headers(response, request)
 
     async def _daily_draw_scheduler() -> None:
-        """Auto-sync XSMB, settle live bets, notify Telegram & backup Drive at 18:35 VN."""
+        """Daily VN scheduler: 16:30 pre-draw suggestions & 18:35 result sync/settlement."""
         notified_dates: set[str] = set()
         if ctx.draws:
             notified_dates.add(ctx.draws[-1]["date"])
 
+        first_tick = True
         while True:
             try:
-                await asyncio.sleep(30)
-                now_vn = datetime.now(VN_TZ)
-                today_str = now_vn.strftime("%Y-%m-%d")
-                if today_str in notified_dates:
-                    continue
-                if (now_vn.hour > 18) or (now_vn.hour == 18 and now_vn.minute >= 35):
-                    meta, events = await asyncio.to_thread(ctx.refresh_data_with_events, True)
-                    if meta.get("last_date") == today_str:
-                        notified_dates.add(today_str)
-                        await asyncio.to_thread(ctx.drive.backup_to_drive)
-                        if ctx.bot and ctx.bot.app is not None:
-                            await ctx.bot.notify_settled_events(events, latest_draw=ctx.draws[-1])
+                await asyncio.sleep(2 if first_tick else 30)
+                first_tick = False
+                await run_daily_scheduler_tick(ctx, datetime.now(VN_TZ), notified_dates)
             except asyncio.CancelledError:
                 break
             except Exception:

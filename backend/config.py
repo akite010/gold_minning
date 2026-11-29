@@ -53,6 +53,17 @@ DEFAULT_LOCAL_PORT = 18080
 HOST = os.environ.get("HOST", "0.0.0.0" if "PORT" in os.environ else "127.0.0.1")
 PORT = int(os.environ.get("PORT", str(DEFAULT_LOCAL_PORT)))
 
+# Daily VN (UTC+7) Telegram schedule:
+# - 16:30 (2 hours before 18:30 draw): push daily high-probability number suggestions
+# - 18:30: draw cutoff time
+# - 18:35: auto-sync XSMB results, settle live bets & push settlement notifications
+DAILY_SUGGESTION_HOUR = 16
+DAILY_SUGGESTION_MINUTE = 30
+DRAW_CUTOFF_HOUR = 18
+DRAW_CUTOFF_MINUTE = 30
+DRAW_RESULT_HOUR = 18
+DRAW_RESULT_MINUTE = 35
+
 PRIZE_KEYS = [
     "special",
     "prize1",

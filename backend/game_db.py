@@ -101,6 +101,14 @@ class GameDB:
                     logged_in_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS bot_push_log (
+                    push_type TEXT NOT NULL,
+                    draw_date TEXT NOT NULL,
+                    telegram_id INTEGER NOT NULL,
+                    sent_at TEXT NOT NULL,
+                    PRIMARY KEY (push_type, draw_date, telegram_id)
+                );
+
                 CREATE TABLE IF NOT EXISTS replay_sessions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
@@ -373,13 +381,49 @@ class GameDB:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT ts.telegram_id, p.id AS player_id, p.name
+                SELECT ts.telegram_id, p.id AS player_id, p.name, p.live_balance
                 FROM telegram_sessions ts
                 JOIN players p ON p.id = ts.player_id
+                WHERE COALESCE(p.is_active, 1) = 1
                 ORDER BY ts.logged_in_at ASC
                 """
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def has_bot_push_sent(self, push_type: str, draw_date: str, telegram_id: int) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM bot_push_log
+                WHERE push_type = ? AND draw_date = ? AND telegram_id = ?
+                """,
+                (push_type, draw_date, int(telegram_id)),
+            ).fetchone()
+            return row is not None
+
+    def record_bot_push_sent(self, push_type: str, draw_date: str, telegram_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_push_log (push_type, draw_date, telegram_id, sent_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(push_type, draw_date, telegram_id) DO UPDATE SET
+                    sent_at = excluded.sent_at
+                """,
+                (push_type, draw_date, int(telegram_id), _now_iso()),
+            )
+
+    def count_pending_live_bets_for_date(self, player_id: int, draw_date: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM bets
+                WHERE player_id = ? AND mode = 'live' AND status = 'pending' AND draw_date = ?
+                """,
+                (int(player_id), draw_date),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
 
     def reset_live_wallet(self, player_id: int, initial_balance: int = DEFAULT_INITIAL_BALANCE) -> dict[str, Any]:
         bal = max(COST_PER_POINT * 10, int(initial_balance))

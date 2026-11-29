@@ -1,6 +1,6 @@
 # Hướng Dẫn Đưa XSTK Lô Tô Lab Lên Cloud 24/7 + Bot Telegram + Google Drive
 
-Toàn bộ Web App, Bot Telegram và bộ đồng bộ Google Drive chạy chung trong **1 tiến trình duy nhất** — không phụ thuộc máy tính cá nhân, tự động cập nhật KQXS + quyết toán vé + báo lãi/lỗ lúc **18:35 hằng ngày**, đồng thời tự sao lưu toàn bộ dữ liệu sang Google Drive.
+Toàn bộ Web App, Bot Telegram và bộ đồng bộ Google Drive chạy chung trong **1 tiến trình duy nhất** — không phụ thuộc máy tính cá nhân, tự động **push gợi ý số lúc 16:30 hằng ngày** (trước 18:30 2 tiếng) và tự động cập nhật KQXS + quyết toán vé + báo lãi/lỗ lúc **18:35 hằng ngày**, đồng thời tự sao lưu toàn bộ dữ liệu sang Google Drive.
 
 ---
 
@@ -42,7 +42,7 @@ Dự án đã có sẵn [Dockerfile](Dockerfile) và [render.yaml](render.yaml).
      - `GDRIVE_SERVICE_ACCOUNT_JSON`
      - *(Tùy chọn)* `TELEGRAM_ALLOWED_IDS`
 4. Bấm **Deploy**! Khi web chạy lên, người ngoài mở link sẽ **chỉ thấy màn hình đăng nhập** — không xem được tính năng hay số liệu nào và không tự đăng ký được. Chỉ mình bạn đăng nhập tài khoản Admin, bấm nút **🛡 Quản trị** trên góc phải để tạo/cấp tài khoản, đổi mật khẩu hộ hoặc khóa/xóa tài khoản bất cứ lúc nào.
-5. *(Mẹo giữ Render Free không ngủ 24/7)*: Dùng dịch vụ ping miễn phí như [cron-job.org](https://cron-job.org/) hoặc UptimeRobot gọi `GET https://<ten-app>.onrender.com/api/health` mỗi **10 phút** (và 1 lần lúc **18:35**). Hoặc dùng **Railway / Fly.io / VPS** thì luôn thức 24/7 sẵn!
+5. *(Mẹo giữ Render Free không ngủ 24/7)*: Dùng dịch vụ ping miễn phí như [cron-job.org](https://cron-job.org/) hoặc UptimeRobot gọi `GET https://<ten-app>.onrender.com/api/health` mỗi **10 phút** (đặc biệt đảm bảo thức lúc **16:30** và **18:35**). Hoặc dùng **Railway / Fly.io / VPS** thì luôn thức 24/7 sẵn!
 
 ---
 
