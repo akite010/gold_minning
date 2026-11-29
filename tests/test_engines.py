@@ -335,6 +335,17 @@ def test_telegram_bet_parser_and_player_binding(tmp_path: Path):
     assert db.get_telegram_session_player(999001) is None
     assert db.get_player(p1["id"]) is not None
 
+    # Verify TelegramBotService exposes bot_url & desktop_url when username is known
+    from backend.telegram_bot import TelegramBotService
+    from backend.server import AppContext
+
+    svc = TelegramBotService(AppContext(db=db))
+    svc.bot_username = "@demo_xstk_bot"
+    st = svc.status()
+    assert st["username"] == "demo_xstk_bot"
+    assert st["bot_url"] == "https://t.me/demo_xstk_bot"
+    assert st["desktop_url"] == "tg://resolve?domain=demo_xstk_bot"
+
 
 def test_drive_sync_sqlite_snapshot_and_csv_export(tmp_path: Path):
     from backend.drive_sync import DriveSyncManager

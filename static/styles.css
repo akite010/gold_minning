@@ -855,3 +855,67 @@ select:focus, input:focus { outline: none; border-color: var(--primary); }
 @media (max-width: 720px) {
   .admin-form-grid { grid-template-columns: 1fr; }
 }
+
+/* Telegram QR & Desktop Launcher Modal */
+.tg-modal-card {
+  max-width: 460px !important;
+  width: min(94vw, 460px);
+}
+.tg-modal-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+.tg-qr-frame {
+  background: #ffffff;
+  padding: 14px;
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tg-qr-box svg {
+  display: block;
+  width: 210px;
+  height: 210px;
+}
+.tg-handle {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--cyan);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  padding: 4px 12px;
+  border-radius: 999px;
+}
+.tg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+.tg-actions a.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tg-steps {
+  text-align: left;
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 12px 14px 12px 30px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--muted);
+  display: grid;
+  gap: 4px;
+}
+.tg-steps strong { color: var(--text); }

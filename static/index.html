@@ -8,9 +8,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261129-sec1" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261129-tgqr" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
-  <script src="/static/app.js?v=20261129-sec1" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+  <script src="/static/app.js?v=20261129-tgqr" defer></script>
 </head>
 <body>
   <div class="app-shell">
@@ -44,6 +45,9 @@
           <button id="btn-logout" class="btn btn-ghost btn-sm hidden" title="Đăng xuất khỏi hệ thống">🚪 Thoát</button>
         </div>
 
+        <button id="btn-telegram-bot" class="btn btn-outline btn-sm hidden" title="Quét mã QR hoặc mở nhanh Bot Telegram">
+          ✈️ Bot Telegram
+        </button>
         <button id="btn-sync" class="btn btn-outline btn-sm" title="Tải kết quả XSMB mới nhất">
           ↻ Cập nhật KQXS
         </button>
@@ -657,6 +661,38 @@
             <tbody id="admin-user-tbody"></tbody>
           </table>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Telegram Bot QR & Desktop Launcher -->
+  <div id="modal-telegram" class="modal hidden">
+    <div class="modal-card tg-modal-card">
+      <div class="modal-head-row">
+        <div>
+          <h3>✈️ Kết Nối Bot Telegram</h3>
+          <p class="muted">Quét mã QR bằng điện thoại hoặc bấm nút mở nhanh trên Telegram máy tính.</p>
+        </div>
+        <button id="btn-close-telegram" class="btn btn-ghost btn-sm">✕ Đóng</button>
+      </div>
+
+      <div class="tg-modal-body">
+        <div class="tg-qr-frame">
+          <div id="tg-qr-box" class="tg-qr-box"></div>
+        </div>
+        <div id="tg-bot-handle" class="tg-handle mono">@bot</div>
+
+        <div class="tg-actions">
+          <a id="btn-tg-desktop" class="btn btn-primary" href="#">🖥 Mở Telegram Desktop</a>
+          <a id="btn-tg-web" class="btn btn-outline" href="#" target="_blank" rel="noopener noreferrer">🌐 Mở bằng Link</a>
+          <button type="button" id="btn-tg-copy" class="btn btn-ghost btn-sm">📋 Copy link Bot</button>
+        </div>
+
+        <ol class="tg-steps">
+          <li>Quét mã QR trên điện thoại hoặc bấm <strong>Mở Telegram Desktop</strong>.</li>
+          <li>Bấm <strong>Start</strong> → chọn nút <strong>🔑 Đăng Nhập</strong>.</li>
+          <li>Nhập đúng tài khoản <strong id="tg-current-username">của bạn</strong> &amp; mật khẩu đang dùng trên web để đồng bộ ví 2 chiều.</li>
+        </ol>
       </div>
     </div>
   </div>

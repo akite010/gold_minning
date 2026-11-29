@@ -83,6 +83,7 @@ class TelegramBotService:
         ).rstrip("/")
         self.app: Any = None
         self.mode: str = "disabled"
+        self.bot_username: str = os.environ.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
         self.last_error: str | None = None
         self._pending_proposals: dict[tuple[int, str], dict[str, Any]] = {}
         # Interactive state per Telegram user: login/register OR awaiting daily points input
@@ -190,6 +191,13 @@ class TelegramBotService:
 
             await self.app.initialize()
             await self.app.start()
+
+            try:
+                me = await self.app.bot.get_me()
+                if me and getattr(me, "username", None):
+                    self.bot_username = str(me.username).strip().lstrip("@")
+            except Exception:
+                pass
 
             try:
                 await self.app.bot.set_my_commands([
@@ -811,9 +819,13 @@ class TelegramBotService:
                 await q.message.reply_text(f"⚠️ {exc}", reply_markup=self._main_menu_markup())
 
     def status(self) -> dict[str, Any]:
+        uname = self.bot_username.strip().lstrip("@")
         return {
             "enabled": self.enabled,
             "mode": self.mode,
             "webhook_configured": bool(self.webhook_base),
+            "username": uname or None,
+            "bot_url": f"https://t.me/{uname}" if uname else None,
+            "desktop_url": f"tg://resolve?domain={uname}" if uname else None,
             "has_error": bool(self.last_error),
         }

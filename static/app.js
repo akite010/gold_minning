@@ -53,6 +53,7 @@ const state = {
   mode: "live", // 'live' (default: real latest draw & today's bet) | 'replay'
   authRequired: false,
   currentUser: null,
+  telegramBot: null,
   lastCreatedCredsText: "",
   playerId: null,
   players: [],
@@ -496,8 +497,11 @@ function bindEvents() {
       document.getElementById("admin-new-name").value = "";
       document.getElementById("admin-new-password").value = "";
       const appUrl = window.location.origin;
+      const botLine = state.telegramBot?.bot_url
+        ? `\nBot Telegram: ${state.telegramBot.bot_url}`
+        : "";
       state.lastCreatedCredsText =
-        `Link web: ${appUrl}\nTài khoản: ${res.player.name}\nMật khẩu: ${password}`;
+        `Link web: ${appUrl}${botLine}\nTài khoản: ${res.player.name}\nMật khẩu: ${password}`;
       document.getElementById("admin-created-text").textContent =
         `✅ Đã tạo tài khoản "${res.player.name}" thành công!\n${state.lastCreatedCredsText}`;
       document.getElementById("admin-created-box").classList.remove("hidden");
@@ -531,6 +535,26 @@ function bindEvents() {
       showToast(err.message, true);
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  // Modal: Telegram Bot QR & Desktop Launcher
+  const modalTg = document.getElementById("modal-telegram");
+  document.getElementById("btn-telegram-bot").addEventListener("click", openTelegramModal);
+  document.getElementById("btn-close-telegram").addEventListener("click", () => {
+    modalTg.classList.add("hidden");
+  });
+  modalTg.addEventListener("click", (e) => {
+    if (e.target === modalTg) modalTg.classList.add("hidden");
+  });
+  document.getElementById("btn-tg-copy").addEventListener("click", async () => {
+    const botUrl = state.telegramBot?.bot_url;
+    if (!botUrl) return;
+    try {
+      await navigator.clipboard.writeText(botUrl);
+      showToast("Đã copy link Bot Telegram!");
+    } catch (_) {
+      showToast(botUrl);
     }
   });
 
@@ -1111,11 +1135,49 @@ function addManualNumbers() {
   showToast(`Đã thêm ${added} số vào phiếu cược.`);
 }
 
+function openTelegramModal() {
+  const tg = state.telegramBot;
+  if (!tg || !tg.bot_url) {
+    showToast("Bot Telegram chưa sẵn sàng.", true);
+    return;
+  }
+  const modal = document.getElementById("modal-telegram");
+  const qrBox = document.getElementById("tg-qr-box");
+  const handleEl = document.getElementById("tg-bot-handle");
+  const desktopBtn = document.getElementById("btn-tg-desktop");
+  const webBtn = document.getElementById("btn-tg-web");
+  const userEl = document.getElementById("tg-current-username");
+
+  handleEl.textContent = tg.username ? `@${tg.username}` : tg.bot_url;
+  desktopBtn.href = tg.desktop_url || tg.bot_url;
+  webBtn.href = tg.bot_url;
+  const activeName =
+    state.currentUser?.name ||
+    state.data?.player?.name ||
+    "của bạn";
+  userEl.textContent = activeName;
+
+  if (typeof window.qrcode === "function") {
+    const qr = window.qrcode(0, "M");
+    qr.addData(tg.bot_url);
+    qr.make();
+    qrBox.innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+  } else {
+    qrBox.innerHTML = `<a href="${esc(tg.bot_url)}" target="_blank" rel="noopener noreferrer">${esc(tg.bot_url)}</a>`;
+  }
+  modal.classList.remove("hidden");
+}
+
 function renderStatusBar() {
   const meta = state.data.meta;
+  state.telegramBot = meta.telegram || null;
   document.getElementById("meta-range").textContent =
     `Dữ liệu trong máy: ${meta.count} ngày XSMB (${meta.first_date || "—"} → ${meta.last_date || "—"})`;
   document.getElementById("btn-shutdown").classList.toggle("hidden", !meta.is_local_mode);
+  const tgBtn = document.getElementById("btn-telegram-bot");
+  if (tgBtn) {
+    tgBtn.classList.toggle("hidden", !(state.telegramBot && state.telegramBot.bot_url));
+  }
 }
 
 function renderPlayKPIs() {
