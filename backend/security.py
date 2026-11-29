@@ -178,4 +178,6 @@ def apply_security_headers(response: Response, request: Request) -> Response:
     if path.startswith("/api/") or path in ("/", "/login"):
         response.headers.setdefault("Cache-Control", "no-store, no-cache, must-revalidate, private")
         response.headers.setdefault("Pragma", "no-cache")
+    elif path.startswith("/static/") and (path.endswith(".js") or path.endswith(".css")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
