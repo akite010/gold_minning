@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
   <title>Đăng Nhập · XSTK Lô Tô Lab</title>
   <link rel="icon" type="image/x-icon" href="/static/app_icon.ico" />
   <style>
@@ -86,19 +87,20 @@
       width: fit-content;
     }
     .hero-title {
-      font-size: 1.65rem;
+      font-size: 1.6rem;
       font-weight: 800;
-      line-height: 1.28;
-      letter-spacing: -0.02em;
-      margin: 12px 0 12px;
-      background: linear-gradient(135deg, #f8fafc 30%, #7dd3fc 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+      line-height: 1.32;
+      letter-spacing: -0.015em;
+      margin: 14px 0 12px;
+      color: #f8fafc;
+    }
+    .hero-title .hl {
+      color: #38bdf8;
     }
     .hero-desc {
-      font-size: 0.93rem;
+      font-size: 0.94rem;
       line-height: 1.65;
-      color: #cbd5e1;
+      color: #dce4f0;
     }
     .feature-list {
       display: grid;
@@ -108,28 +110,35 @@
       display: flex;
       align-items: flex-start;
       gap: 12px;
-      padding: 12px 14px;
+      padding: 13px 15px;
       border-radius: 12px;
-      background: rgba(15, 23, 42, 0.78);
-      border: 1px solid rgba(148, 163, 184, 0.14);
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.2);
     }
     .feature-icon {
-      font-size: 1.15rem;
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
       line-height: 1;
-      margin-top: 2px;
       flex-shrink: 0;
     }
     .feature-item strong {
       display: block;
-      font-size: 0.88rem;
+      font-size: 0.9rem;
       color: #f8fafc;
       margin-bottom: 3px;
     }
     .feature-item span {
       display: block;
-      font-size: 0.81rem;
-      line-height: 1.48;
-      color: var(--muted);
+      font-size: 0.83rem;
+      line-height: 1.5;
+      color: #b8c5d9;
     }
     .intro-disclaimer {
       font-size: 0.76rem;
@@ -287,7 +296,7 @@
           </div>
         </div>
 
-        <h2 class="hero-title">Toán Học Ứng Dụng &amp; Xác Suất Thống Kê Cho Cuộc Chơi Kỷ Luật</h2>
+        <h2 class="hero-title">Toán Học Ứng Dụng &amp; <span class="hl">Xác Suất Thống Kê</span> Cho Cuộc Chơi Kỷ Luật</h2>
         <p class="hero-desc">
           Đây là nơi áp dụng các kiến thức toán học cao cấp và xác suất thống kê đã được kiểm chứng chi tiết
           trên dữ liệu lịch sử thực tế, nhằm tối ưu cách phân bổ điểm và <strong>tăng tỷ lệ bảo toàn vốn</strong>
